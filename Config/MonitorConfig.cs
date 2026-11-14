@@ -934,6 +934,9 @@ public sealed class MonitorConfig
     public string LastActiveHeadset { get; set; } = "";
     /// <summary>Built-in headset profile ids already offered, so a deleted one isn't re-added.</summary>
     public List<string> SeededHeadsetIds { get; set; } = new();
+    /// <summary>Headset profile ids already offered an auto-detected OpenXR runtime pre-fill (see
+    /// OpenXrRuntimePrefill), so a value the user cleared isn't silently re-filled.</summary>
+    public List<string> SeededOpenXrRuntimeIds { get; set; } = new();
 
     public LoggingConfig Logging { get; set; } = new();
     public BluetoothConfig Bluetooth { get; set; } = new();

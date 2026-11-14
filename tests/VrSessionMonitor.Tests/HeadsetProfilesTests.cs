@@ -131,4 +131,18 @@ public class HeadsetProfilesTests
         }
         finally { File.Delete(path); }
     }
+
+    [Fact]
+    public void HeadsetProfile_OpenXrRuntime_defaults_to_empty_and_round_trips()
+    {
+        Assert.Equal("", new HeadsetProfile().OpenXrRuntime);
+        var p = new HeadsetProfile { OpenXrRuntime = @"C:\RT\vdxr.json" };
+        Assert.Equal(@"C:\RT\vdxr.json", p.OpenXrRuntime);
+    }
+
+    [Fact]
+    public void MonitorConfig_SeededOpenXrRuntimeIds_defaults_empty()
+    {
+        Assert.Empty(new MonitorConfig().SeededOpenXrRuntimeIds);
+    }
 }
