@@ -57,6 +57,10 @@ public sealed class HeadsetProfile
     public string HotspotKeeperLog { get; set; } = "";
     public Dictionary<string, bool> Parts { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public List<HeadsetCommand> HeadsetCommands { get; set; } = new();
+    /// <summary>Full path to the OpenXR runtime manifest JSON to make the machine's active runtime
+    /// when this headset's session starts (e.g. VDXR for a Quest-over-VD profile, SteamVR for a
+    /// Frame profile). Empty = leave the active OpenXR runtime alone for this headset.</summary>
+    public string OpenXrRuntime { get; set; } = "";
 
     public bool Part(string name, bool defaultValue = false) =>
         Parts.TryGetValue(name, out var v) ? v : defaultValue;
