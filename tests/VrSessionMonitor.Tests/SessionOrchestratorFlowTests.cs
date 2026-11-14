@@ -18,6 +18,7 @@ public class SessionOrchestratorFlowTests
         public bool StreamConnects = true;
         public List<string> UriLaunches = new();
         public List<SessionState> States = new();
+        public FakeOpenXrRuntimeStore OpenXr = new();
 
         public SessionOrchestrator Build()
         {
@@ -48,7 +49,8 @@ public class SessionOrchestratorFlowTests
                 {
                     UriLaunches.Add(uri);
                     if (uri.Contains(Config.Paths.VrChatSteamAppId)) Launcher.Running.Add("VRChat");
-                });
+                },
+                openXr: OpenXr);
 
             orch.StateChanged += (_, s) => States.Add(s);
             return orch;
@@ -205,6 +207,54 @@ public class SessionOrchestratorFlowTests
         Assert.Equal(SessionState.Complete, orch.State);
         Assert.DoesNotContain("steam", c.Launcher.EnsureRunningCalls);
         Assert.DoesNotContain("SlimeVR", c.Launcher.EnsureRunningCalls);
+    }
+
+    [Fact]
+    public async Task VirtualDesktop_session_start_applies_the_profiles_openxr_runtime()
+    {
+        var c = new Ctx();
+        c.Config.Headsets.Add(new HeadsetProfile
+        {
+            Id = "quest2",
+            SessionKindName = nameof(HeadsetSessionKind.VirtualDesktop),
+            OpenXrRuntime = @"C:\RT\vdxr.json",
+        });
+        var orch = c.Build();
+        await orch.RunSessionStartAsync("quest2");
+
+        Assert.Contains(@"C:\RT\vdxr.json", c.OpenXr.Applied);
+    }
+
+    [Fact]
+    public async Task SteamLink_session_start_applies_the_profiles_openxr_runtime()
+    {
+        var c = new Ctx();
+        c.Config.Headsets.Add(new HeadsetProfile
+        {
+            Id = "frame",
+            SessionKindName = nameof(HeadsetSessionKind.SteamLink),
+            OpenXrRuntime = @"C:\RT\steamxr_win64.json",
+        });
+        var orch = c.Build();
+        await orch.RunSessionStartAsync("frame");
+
+        Assert.Contains(@"C:\RT\steamxr_win64.json", c.OpenXr.Applied);
+    }
+
+    [Fact]
+    public async Task Session_start_applies_nothing_when_profile_has_no_runtime()
+    {
+        var c = new Ctx();
+        c.Config.Headsets.Add(new HeadsetProfile
+        {
+            Id = "quest2",
+            SessionKindName = nameof(HeadsetSessionKind.VirtualDesktop),
+            OpenXrRuntime = "",
+        });
+        var orch = c.Build();
+        await orch.RunSessionStartAsync("quest2");
+
+        Assert.Empty(c.OpenXr.Applied);
     }
 
     [Fact]

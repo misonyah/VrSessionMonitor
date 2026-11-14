@@ -5,6 +5,7 @@ using Stateless;
 using VrSessionMonitor.Config;
 using VrSessionMonitor.Logging;
 using VrSessionMonitor.Modules.Frame;
+using VrSessionMonitor.Modules.OpenXr;
 
 namespace VrSessionMonitor.Modules;
 
@@ -49,6 +50,7 @@ public sealed class SessionOrchestrator
     private const string SteamVrAppId = "250820";
     private readonly ISshRunner _ssh;
     private readonly IHotspotKeeper _hotspotKeeper;
+    private readonly IOpenXrRuntimeStore? _openXr;
     private string _activeHeadsetId = "";
 
     /// <summary>SteamLink equivalent of _launchChainCompletedForVdPid: the flow completed while this
@@ -89,7 +91,8 @@ public sealed class SessionOrchestrator
         Func<TimeSpan, Task<bool>>? streamWaiter = null, Func<Task>? preflightOverride = null,
         Action<string>? launchUri = null,
         ISshRunner? ssh = null, IHotspotKeeper? hotspotKeeper = null,
-        SteamUriLauncher? steamUri = null)
+        SteamUriLauncher? steamUri = null,
+        IOpenXrRuntimeStore? openXr = null)
     {
         _config = config;
         _trackers = trackers;
@@ -106,6 +109,7 @@ public sealed class SessionOrchestrator
             launchUri is null ? SteamClient.IsLoggedIn : () => true, _launchUri, _launcher.IsRunning);
         _ssh = ssh ?? new SshRunner();
         _hotspotKeeper = hotspotKeeper ?? new HotspotKeeperClient();
+        _openXr = openXr;
 
         _sm.OnTransitioned(t =>
         {
@@ -208,6 +212,7 @@ public sealed class SessionOrchestrator
 
             await FireAsync(SessionTrigger.StartSession);   // -> HeadsetDetected
             Log.Info("Orchestrator", "=== Headset online — beginning session-start flow ===");
+            await ApplyOpenXrRuntimeAsync(profile).ConfigureAwait(false);
 
             await FireAsync(SessionTrigger.BeginPreflight); // -> PreflightChecks
             await (_preflightOverride?.Invoke() ?? RunPreflightChecksAsync(profile.Part(HeadsetPartNames.Adb, defaultValue: true))).ConfigureAwait(false);
@@ -368,6 +373,7 @@ public sealed class SessionOrchestrator
     {
         await FireAsync(SessionTrigger.StartSession);
         Log.Info("Orchestrator", $"=== {profile.DisplayName} online — SteamLink session flow ===");
+        await ApplyOpenXrRuntimeAsync(profile).ConfigureAwait(false);
         await FireAsync(SessionTrigger.BeginPreflight);
         await (_preflightOverride?.Invoke() ?? RunPreflightChecksAsync(includeAdb: false)).ConfigureAwait(false);
         await FireAsync(SessionTrigger.PreflightDone);                 // -> LaunchingApps
@@ -413,6 +419,23 @@ public sealed class SessionOrchestrator
         _steamLinkCompletedForVrServerPid = _launcher.GetProcessId("vrserver");
         await FireAsync(SessionTrigger.ChainComplete);                 // -> Complete
         Log.Info("Orchestrator", "=== SteamLink session flow complete (no game launched — pick one in the headset) ===");
+    }
+
+    /// <summary>Points the machine's active OpenXR runtime at the one this headset's profile names,
+    /// before the VR app that reads it (VRChat/SteamVR) launches. No-op when no store is wired or the
+    /// profile names no runtime. Never throws out of session start — OpenXR selection is a convenience,
+    /// not a gate (see OpenXrRuntimeStore).</summary>
+    private async Task ApplyOpenXrRuntimeAsync(HeadsetProfile profile)
+    {
+        if (_openXr is null || string.IsNullOrEmpty(profile.OpenXrRuntime)) return;
+        try
+        {
+            await _openXr.SetActiveRuntimeAsync(profile.OpenXrRuntime).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("Orchestrator", $"Applying OpenXR runtime for {profile.DisplayName} failed, continuing: {ex.Message}");
+        }
     }
 
     private async Task RunHeadsetCommandsAsync(HeadsetProfile profile)
