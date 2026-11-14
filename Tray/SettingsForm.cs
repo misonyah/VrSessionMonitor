@@ -45,6 +45,7 @@ public sealed class SettingsForm : Form
     private readonly FirmwareNotificationListener _firmwareNotify;
     private readonly SessionOrchestrator _orchestrator;
     private readonly FrameLinkMonitor _frameLink;
+    private readonly Modules.OpenXr.IOpenXrRuntimeStore _openXr;
     private Label _frameLinkLabel = null!;
     private Label _avatarLabel = null!;
     private Label _steamVrAutostartLabel = null!;
@@ -126,8 +127,10 @@ public sealed class SettingsForm : Form
         SessionOrchestrator orchestrator,
         OptimizationsManager optimizations,
         ManagedAppWindowService managedAppService,
-        FrameLinkMonitor frameLink)
+        FrameLinkMonitor frameLink,
+        Modules.OpenXr.IOpenXrRuntimeStore openXr)
     {
+        _openXr = openXr;
         _frameLink = frameLink;
         _owner = owner;
         _config = config;
@@ -1393,6 +1396,7 @@ public sealed class SettingsForm : Form
                 var k = key;
                 headsetsLayout.Controls.Add(BuildCheckbox(k, pr.Parts[k], v => { pr.Parts[k] = v; _config.Save(_configPath); }));
             }
+            headsetsLayout.Controls.Add(BuildOpenXrRuntimeRow(pr));
         }
         headsetsGroup.Controls.Add(headsetsLayout);
         layout.Controls.Add(headsetsGroup);
@@ -1410,6 +1414,48 @@ public sealed class SettingsForm : Form
         outer.Controls.Add(actionsGroup, 1, 0);
         tab.Controls.Add(outer);
         return tab;
+    }
+
+    /// <summary>One combo item in the OpenXR-runtime picker: a label to show, the manifest path to store.</summary>
+    private sealed record OpenXrItem(string Label, string Path)
+    {
+        public override string ToString() => Label;
+    }
+
+    /// <summary>Per-headset OpenXR runtime picker. Lists the runtimes installed on this machine (from
+    /// the registry's AvailableRuntimes), marks the active one, and offers "— don't change —" (empty,
+    /// the inert default). A runtime the profile points at but that isn't installed any more is still
+    /// shown so the choice is visible. The registry read is a trivial in-process enumeration, so it is
+    /// done synchronously here like the other rows, not on a background thread.</summary>
+    private Control BuildOpenXrRuntimeRow(HeadsetProfile pr)
+    {
+        var row = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, AutoSize = true, WrapContents = false, Margin = new Padding(3, 2, 3, 2) };
+        row.Controls.Add(new Label { Text = "OpenXR runtime", AutoSize = true, Margin = new Padding(3, 6, 6, 3) });
+
+        var combo = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 300, Margin = new Padding(3) };
+        combo.Items.Add(new OpenXrItem("— don't change —", ""));
+
+        var available = _openXr.ListAvailable();
+        foreach (var rt in available)
+            combo.Items.Add(new OpenXrItem(rt.IsActive ? $"{rt.Label} (active)" : rt.Label, rt.ManifestPath));
+
+        // A runtime the profile still names but that is no longer installed: keep it selectable so the
+        // user can see and change it rather than have it silently vanish from the list.
+        if (!string.IsNullOrEmpty(pr.OpenXrRuntime)
+            && !available.Any(r => string.Equals(r.ManifestPath, pr.OpenXrRuntime, StringComparison.OrdinalIgnoreCase)))
+            combo.Items.Add(new OpenXrItem($"{pr.OpenXrRuntime} (not installed)", pr.OpenXrRuntime));
+
+        combo.SelectedItem = combo.Items.Cast<OpenXrItem>()
+            .FirstOrDefault(i => string.Equals(i.Path, pr.OpenXrRuntime, StringComparison.OrdinalIgnoreCase)) ?? combo.Items[0];
+
+        combo.SelectedIndexChanged += (_, _) =>
+        {
+            pr.OpenXrRuntime = ((OpenXrItem)combo.SelectedItem!).Path;
+            _config.Save(_configPath);
+        };
+
+        row.Controls.Add(combo);
+        return row;
     }
 
 #if INCLUDE_HOME_ASSISTANT

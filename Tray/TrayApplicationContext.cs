@@ -32,6 +32,7 @@ public sealed class TrayApplicationContext : ApplicationContext
     private readonly UpdateChecker _updateChecker;
     private readonly AdbController _adb;
     private readonly SessionOrchestrator _orchestrator;
+    private readonly Modules.OpenXr.OpenXrRuntimeStore _openXrRuntimeStore;
     private readonly ManagedAppWindowService _managedApps;
     private readonly HeartrateMonitor _heartrate;
     private readonly SessionPriorityService _sessionPriority;
@@ -263,7 +264,17 @@ public sealed class TrayApplicationContext : ApplicationContext
         _firmwareNotify = new FirmwareNotificationListener(_config);
         _updateChecker = new UpdateChecker(_config);
         _adb = new AdbController(_config);
-        _orchestrator = new SessionOrchestrator(_config, _trackers, _updateChecker, _adb);
+        // OpenXR runtime auto-selection per headset. One store reads/switches the active runtime; the
+        // first switch that needs HKLM write access triggers a one-time elevated ACL grant (see
+        // RegistryAccessGrant), after which writes are unprivileged. Pre-fill the obvious runtime for
+        // the built-in Quest (VDXR) / Frame (SteamVR) profiles when this machine actually has it, once.
+        _openXrRuntimeStore = new Modules.OpenXr.OpenXrRuntimeStore(
+            new Optimizations.RegistryAccessor(),
+            paths => Optimizations.RegistryAccessGrant.GrantWriteAccessAsync(paths));
+        var seededOpenXrBefore = _config.SeededOpenXrRuntimeIds.Count;
+        Modules.OpenXr.OpenXrRuntimePrefill.Apply(_config, _openXrRuntimeStore.ListAvailable());
+        if (_config.SeededOpenXrRuntimeIds.Count != seededOpenXrBefore) _config.Save(_configPath);
+        _orchestrator = new SessionOrchestrator(_config, _trackers, _updateChecker, _adb, openXr: _openXrRuntimeStore);
         _managedApps = new ManagedAppWindowService(_config, new ProcessLauncher());
 
         // Passive BLE presence: never connects, so it cannot take the heart rate strap away from
@@ -346,7 +357,7 @@ public sealed class TrayApplicationContext : ApplicationContext
         // see SettingsForm's own doc comment for why. Created once and shown/hidden from here on,
         // never recreated.
         _settingsForm = new SettingsForm(this, _config, _configPath, _headset, _trackers, _steamVr,
-            _vrChat, _faceTracking, _eyeTracking, _vrcFtLifecycle, _vrcOscLifecycle, _vhSranipalLifecycle, _slimeLifecycle, _firmwareNotify, _orchestrator, _optimizations, _managedApps, _frameLink);
+            _vrChat, _faceTracking, _eyeTracking, _vrcFtLifecycle, _vrcOscLifecycle, _vhSranipalLifecycle, _slimeLifecycle, _firmwareNotify, _orchestrator, _optimizations, _managedApps, _frameLink, _openXrRuntimeStore);
 
         _notifyIcon = new NotifyIcon
         {
