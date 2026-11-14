@@ -12,6 +12,13 @@ public sealed class RegistryAccessor : IRegistryAccessor
         return key?.GetValue(valueName);
     }
 
+    public string[] GetValueNames(OptRegistryHive hive, string subKeyPath)
+    {
+        using var baseKey = OpenBaseKey(hive);
+        using var key = baseKey.OpenSubKey(subKeyPath);
+        return key?.GetValueNames() ?? Array.Empty<string>();
+    }
+
     public void SetValue(OptRegistryHive hive, string subKeyPath, string valueName, object value, RegistryValueKind kind)
     {
         using var baseKey = OpenBaseKey(hive);
