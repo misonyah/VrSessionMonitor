@@ -16,6 +16,7 @@ namespace VrSessionMonitor.Config;
 public static class ManagedAppDefaults
 {
     public const string OvrAdvancedSettingsSteamAppId = "1009850";
+    public const string OvrSpaceDraggerSteamAppId = "4539570";
 
     /// <summary>
     /// Adds apps introduced by a newer build to a config that already has a managed-app list,
@@ -65,7 +66,7 @@ public static class ManagedAppDefaults
 
     /// <summary>Apps that need SteamVR up and used to be started by SteamVR's own startup list. They
     /// start with SteamVR by default, so they come up however SteamVR was started.</summary>
-    private static readonly string[] StartWithSteamVrByDefault = { "slimevr", "ovrtoolkit", "xsoverlay", "ovradvancedsettings" };
+    private static readonly string[] StartWithSteamVrByDefault = { "slimevr", "ovrtoolkit", "xsoverlay", "ovradvancedsettings", "ovrspacedragger" };
 
     /// <summary>Turns the default on once per app for configs written before the option existed;
     /// recorded in StartWithSteamVrDefaultsApplied so a later untick sticks.</summary>
@@ -94,6 +95,7 @@ public static class ManagedAppDefaults
         ["slimevr"] = new[] { "steam.overlay.3245490", "slimevr.steamvr.feeder" },
         ["sranipal"] = new[] { "vive.pro.eye.calibration.dashboard" },
         ["ovradvancedsettings"] = new[] { "steam.overlay.1009850" },
+        ["ovrspacedragger"] = new[] { "steam.overlay.4539570" },
     };
 
     /// <summary>Fills SteamVrAppKeys for known apps that have none yet (new seeds, and configs written
@@ -289,6 +291,20 @@ public static class ManagedAppDefaults
                 LaunchMethod = AppLaunchMethod.SteamAppId,
                 Target = OvrAdvancedSettingsSteamAppId,
                 ProcessName = "AdvancedSettings",
+                StartWithSteamVr = true,
+            },
+            new()
+            {
+                // A SteamVR playspace-drag overlay — the PC-side replacement for FrameMover on the
+                // Frame (move/rotate the play area, reset the floor from its dashboard panel). A
+                // SteamVR dashboard overlay, so it needs SteamVR up first and starts with it.
+                Id = "ovrspacedragger",
+                DisplayName = "OVR Space Dragger",
+                Enabled = steamAppInstalled(OvrSpaceDraggerSteamAppId),
+                Order = order++,
+                LaunchMethod = AppLaunchMethod.SteamAppId,
+                Target = OvrSpaceDraggerSteamAppId,
+                ProcessName = "OVR Space Dragger",
                 StartWithSteamVr = true,
             },
         };

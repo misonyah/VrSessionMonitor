@@ -78,6 +78,23 @@ public class SteamAppPickerTests
         Assert.False(missing.Enabled);
     }
 
+    [Fact]
+    public void Ovr_space_dragger_is_seeded_enabled_only_when_installed()
+    {
+        var installed = ManagedAppDefaults.SeedFrom(new MonitorConfig(), steamAppInstalled: id => id == "4539570")
+            .Single(a => a.Id == "ovrspacedragger");
+        Assert.True(installed.Enabled);
+        Assert.True(installed.StartWithSteamVr);
+        Assert.Equal(AppLaunchMethod.SteamAppId, installed.LaunchMethod);
+        Assert.Equal("4539570", installed.Target);
+        Assert.Equal("OVR Space Dragger", installed.ProcessName);
+        Assert.Equal(new[] { "steam.overlay.4539570" }, installed.SteamVrAppKeys);
+
+        var missing = ManagedAppDefaults.SeedFrom(new MonitorConfig(), steamAppInstalled: _ => false)
+            .Single(a => a.Id == "ovrspacedragger");
+        Assert.False(missing.Enabled);
+    }
+
     [Theory]
     [InlineData("slimevr")]
     [InlineData("ovrtoolkit")]
