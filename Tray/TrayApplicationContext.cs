@@ -44,6 +44,11 @@ public sealed class TrayApplicationContext : ApplicationContext
     private readonly AvatarTracker _avatar = new(Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData) + "Low", "VRChat", "VRChat", "OSC"));
     private DateTime _lastAvatarQueryUtc = DateTime.MinValue;
+    // VRChat's AFK arrives over OSC only when it CHANGES. Until a live value (or a seeded one) is
+    // known for the current SteamVR session, ask OSCQuery for it — see SeedAfkIfUnknownAsync.
+    private volatile bool _afkKnown;
+    private volatile bool _steamVrFullyRunning;
+    private DateTime _lastAfkQueryUtc = DateTime.MinValue;
 
     /// <summary>The avatar currently worn in VRChat (id + name), for the Status tab and autocomplete.</summary>
     public AvatarTracker Avatar => _avatar;
@@ -334,6 +339,11 @@ public sealed class TrayApplicationContext : ApplicationContext
                     if (address.EndsWith("/" + VrChatOscParameters.Afk, StringComparison.OrdinalIgnoreCase))
                         _sessionAudio.OnAfkChanged(value is true);
                 };
+            _oscListener.ParameterReceived += (address, _) =>
+            {
+                if (address.EndsWith("/" + VrChatOscParameters.Afk, StringComparison.OrdinalIgnoreCase))
+                    _afkKnown = true;
+            };
         }
 #endif
 
@@ -415,6 +425,10 @@ public sealed class TrayApplicationContext : ApplicationContext
         _steamVr.FullyRunningChanged += running => _sessionSuspend.HandleSteamVrRunningChanged(running);
         // Audio follows the ears, not the session — but a session ending is a certain "headset off".
         _steamVr.FullyRunningChanged += running => { if (!running) _sessionAudio.OnSessionEnded(); };
+        // A new session starts with VRChat's AFK flag unchanged (usually still false), so no OSC
+        // message ever arrives to move audio back into the headset. Forget the old value and let
+        // SeedAfkIfUnknownAsync read the current one.
+        _steamVr.FullyRunningChanged += running => { _steamVrFullyRunning = running; _afkKnown = false; };
         _steamVr.FullyRunningChanged += running => _batteryReminder.HandleSteamVrRunningChanged(running);
 
         _headset.Start();
@@ -463,7 +477,7 @@ public sealed class TrayApplicationContext : ApplicationContext
 #endif
 
         var statusTimer = new System.Windows.Forms.Timer { Interval = 5000 };
-        statusTimer.Tick += (_, _) => { _ = RefreshAvatarIfUnknownAsync(); _settingsForm.RefreshStatus(); _ = _settingsForm.RefreshOptimizationsTabAsync(); _settingsForm.RefreshAppsTab(); _settingsForm.RefreshBluetoothPresence(); UpdateTrayTooltip(); };
+        statusTimer.Tick += (_, _) => { _ = RefreshAvatarIfUnknownAsync(); _ = SeedAfkIfUnknownAsync(); _settingsForm.RefreshStatus(); _ = _settingsForm.RefreshOptimizationsTabAsync(); _settingsForm.RefreshAppsTab(); _settingsForm.RefreshBluetoothPresence(); UpdateTrayTooltip(); };
         statusTimer.Start();
 
         Log.Info("Tray", "VR Session Monitor started and all background monitors running.");
@@ -498,6 +512,34 @@ public sealed class TrayApplicationContext : ApplicationContext
         _lastAvatarQueryUtc = DateTime.UtcNow;
         if (await VrChatOscQueryClient.FetchCurrentAvatarIdAsync().ConfigureAwait(false) is { } id)
             _avatar.OnAvatarChange(id);
+    }
+
+    /// <summary>
+    /// VRChat only sends AFK over OSC when it changes, so after this app starts mid-session, or a
+    /// new SteamVR session starts while VRChat's flag is still false, audio would sit on the
+    /// "headset off" device until the user happened to go AFK and back. While a session runs and no
+    /// AFK value is known yet, read the current one from VRChat's OSCQuery — at most every 15 s,
+    /// and only until VRChat answers or a live value arrives.
+    /// </summary>
+    private async Task SeedAfkIfUnknownAsync()
+    {
+#if INCLUDE_OSC
+        if (_afkKnown || !_steamVrFullyRunning || _oscListener is null) return;
+        if (DateTime.UtcNow - _lastAfkQueryUtc < TimeSpan.FromSeconds(15)) return;
+        _lastAfkQueryUtc = DateTime.UtcNow;
+
+        if (await VrChatOscQueryClient.FetchAfkAsync().ConfigureAwait(false) is not bool afk) return;
+        if (_afkKnown || !_steamVrFullyRunning) return; // a live value or a session end won the race
+        _afkKnown = true;
+        Log.Info("Tray", $"Read VRChat's current AFK state from OSCQuery: {afk}.");
+
+        if (_config.Audio.Enabled) _sessionAudio.OnAfkChanged(afk);
+#if INCLUDE_HOME_ASSISTANT
+        if (_config.HomeAssistant.Enabled) _homeAssistantManager?.OnOscAfkChanged(afk);
+#endif
+#else
+        await Task.CompletedTask;
+#endif
     }
 
     private void UpdateTrayTooltip()

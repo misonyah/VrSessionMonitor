@@ -70,6 +70,15 @@ public class AvatarTrackingTests
     public void OscQuery_avatar_change_answer_is_parsed(string json, string? expected)
         => Assert.Equal(expected, VrChatOscQueryClient.ParseAvatarChangeValue(json));
 
+    [Theory]
+    [InlineData("""{"FULL_PATH":"/avatar/parameters/AFK","TYPE":"T","VALUE":[true]}""", true)]
+    [InlineData("""{"FULL_PATH":"/avatar/parameters/AFK","TYPE":"F","VALUE":[false]}""", false)]
+    [InlineData("""{"FULL_PATH":"/avatar/parameters/AFK","VALUE":[]}""", null)]
+    [InlineData("""{"FULL_PATH":"/avatar/parameters/AFK","VALUE":["yes"]}""", null)]
+    [InlineData("not json", null)]
+    public void OscQuery_bool_parameter_answer_is_parsed(string json, bool? expected)
+        => Assert.Equal(expected, VrChatOscQueryClient.ParseBoolValue(json));
+
     [Fact]
     public void Resend_after_avatar_change_is_the_active_groups_on_value()
     {

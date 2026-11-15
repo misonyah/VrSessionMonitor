@@ -92,6 +92,45 @@ public static class VrChatOscQueryClient
         }
     }
 
+    /// <summary>VRChat's current AFK flag (OSCQuery GET /avatar/parameters/AFK), or null if VRChat
+    /// isn't running / reachable. The live OSC stream only reports CHANGES, so anything that starts
+    /// mid-session — this app, or a new SteamVR session while VRChat stays put — needs this once.</summary>
+    public static async Task<bool?> FetchAfkAsync()
+    {
+        var vrChatPid = Process.GetProcessesByName("VRChat").FirstOrDefault()?.Id;
+        if (vrChatPid is null) return null;
+        var port = FindListeningTcpPort(vrChatPid.Value);
+        if (port is null) return null;
+        try
+        {
+            return ParseBoolValue(await HttpClient.GetStringAsync($"http://127.0.0.1:{port}/avatar/parameters/{VrChatOscParameters.Afk}").ConfigureAwait(false));
+        }
+        catch (Exception ex)
+        {
+            Log.Debug("VrChatOscQuery", $"Fetching /avatar/parameters/{VrChatOscParameters.Afk} (port {port}) threw: {ex.Message}");
+            return null;
+        }
+    }
+
+    /// <summary>Pure: OSCQuery node JSON ({"VALUE":[true]}) → the bool, or null.</summary>
+    public static bool? ParseBoolValue(string json)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            if (doc.RootElement.TryGetProperty("VALUE", out var v) && v.ValueKind == JsonValueKind.Array
+                && v.GetArrayLength() > 0)
+                return v[0].ValueKind switch
+                {
+                    JsonValueKind.True => true,
+                    JsonValueKind.False => false,
+                    _ => null,
+                };
+        }
+        catch (JsonException) { }
+        return null;
+    }
+
     /// <summary>Pure: OSCQuery node JSON ({"VALUE":["avtr_..."]}) → the avatar id, or null.</summary>
     public static string? ParseAvatarChangeValue(string json)
     {
