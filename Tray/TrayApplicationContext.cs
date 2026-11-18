@@ -41,6 +41,7 @@ public sealed class TrayApplicationContext : ApplicationContext
     private readonly Modules.Battery.BatteryReminderService _batteryReminder;
 #if INCLUDE_OSC
     private VrChatOscListener? _oscListener;
+    private Modules.Floor.FrameFloorService? _frameFloor;
     private readonly AvatarTracker _avatar = new(Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData) + "Low", "VRChat", "VRChat", "OSC"));
     private DateTime _lastAvatarQueryUtc = DateTime.MinValue;
@@ -326,7 +327,16 @@ public sealed class TrayApplicationContext : ApplicationContext
         // Avatar tracking rides on the same listener: group automation re-sends its value after an
         // avatar change, and the Status tab / parameter autocomplete follow the worn avatar.
         var wantAvatar = _config.VrChatGroupAutomation.Enabled;
-        if (oscParameters.Count > 0 || wantAvatar)
+        // The Frame floor fix (opt-in part) rides the same listener: two avatar buttons trigger a
+        // measured chaperone-floor commit. The params must be in the set at construction (the
+        // listener freezes its parameter set there), so enabling the part takes effect on restart.
+        var wantFloor = HeadsetProfiles.Effective(_config).Any(h => h.Part(HeadsetPartNames.FrameFloor));
+        if (wantFloor)
+        {
+            oscParameters.Add(_config.FrameFloor.ProbeParam);
+            oscParameters.Add(_config.FrameFloor.StandingParam);
+        }
+        if (oscParameters.Count > 0 || wantAvatar || wantFloor)
         {
             _oscListener = new VrChatOscListener(_config, oscParameters, _avatar);
             if (_config.Heartrate.Enabled) _oscListener.ParameterReceived += _heartrate.OnParameter;
@@ -344,6 +354,20 @@ public sealed class TrayApplicationContext : ApplicationContext
                 if (address.EndsWith("/" + VrChatOscParameters.Afk, StringComparison.OrdinalIgnoreCase))
                     _afkKnown = true;
             };
+
+            // Measured Frame floor fix. Active headset comes from the session orchestrator (set for
+            // the running session), the OpenVR work runs in a crash-isolated --floor-measure child,
+            // and feedback goes to the VRChat chatbox.
+            if (wantFloor)
+            {
+                _frameFloor = new Modules.Floor.FrameFloorService(
+                    _config,
+                    () => HeadsetProfiles.Find(_config, _orchestrator.ActiveHeadsetId),
+                    new Modules.Floor.ChildProcessFloorMeasureRunner(_config),
+                    new Modules.Floor.OscChatbox(),
+                    () => _config.Save(_configPath));
+                _oscListener.ParameterReceived += _frameFloor.OnParameter;
+            }
         }
 #endif
 
