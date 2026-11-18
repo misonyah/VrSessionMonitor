@@ -22,6 +22,15 @@ public class HeadsetProfilesTests
     }
 
     [Fact]
+    public void Seeded_frame_has_floor_part_and_quest_does_not()
+    {
+        var c = new MonitorConfig();
+        HeadsetProfiles.SeedDefaults(c);
+        Assert.True(HeadsetProfiles.Find(c, HeadsetProfiles.FrameId)!.Part(HeadsetPartNames.FrameFloor));
+        Assert.False(HeadsetProfiles.Find(c, HeadsetProfiles.QuestId)!.Part(HeadsetPartNames.FrameFloor));
+    }
+
+    [Fact]
     public void SeedDefaults_adds_quest_and_frame_once()
     {
         var c = new MonitorConfig();

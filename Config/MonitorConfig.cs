@@ -775,6 +775,31 @@ public sealed class HeartrateConfig
 /// names are long, near-identical between similar hardware, and change when Windows re-enumerates.
 /// Ids are stable and exact.
 /// </summary>
+/// <summary>
+/// The Steam Frame measured floor fix (the FrameFloor part). VRSM commits the chaperone floor on an
+/// avatar OSC button, from a measured height. All user-tunable values live here; device ids do not —
+/// the probe reads live poses. Empty/zero defaults do nothing until the part is enabled and a button
+/// is pressed.
+/// </summary>
+public sealed class FrameFloorConfig
+{
+    /// <summary>Avatar bool parameter (bare name, no /avatar/parameters/ prefix) whose rising edge
+    /// runs a controller-on-floor probe.</summary>
+    public string ProbeParam { get; set; } = "VRSM/FloorProbe";
+
+    /// <summary>Avatar bool parameter whose rising edge runs a stand-and-press commit using the
+    /// learned eye-height.</summary>
+    public string StandingParam { get; set; } = "VRSM/FloorStanding";
+
+    /// <summary>Eye-height (metres) learned from the last probe: HMD raw-Y minus the measured floor.
+    /// A frame-independent physical delta, so it stays valid across Frame re-localizations and
+    /// sessions. 0 = not yet learned; the standing button no-ops until a probe sets it.</summary>
+    public double LearnedEyeHeightMeters { get; set; }
+
+    /// <summary>Send an in-headset VRChat chatbox line confirming each commit / no-op.</summary>
+    public bool ChatboxFeedback { get; set; } = true;
+}
+
 public sealed class AudioConfig
 {
     /// <summary>Off by default: this changes a system-wide setting, which should be deliberate.</summary>
@@ -942,6 +967,8 @@ public sealed class MonitorConfig
     public BluetoothConfig Bluetooth { get; set; } = new();
     public HeartrateConfig Heartrate { get; set; } = new();
     public AudioConfig Audio { get; set; } = new();
+
+    public FrameFloorConfig FrameFloor { get; set; } = new();
     public MemoryPressureConfig MemoryPressure { get; set; } = new();
     public BatteryReminderConfig BatteryReminder { get; set; } = new();
     public NetworkConfig Network { get; set; } = new();

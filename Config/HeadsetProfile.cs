@@ -27,6 +27,10 @@ public static class HeadsetPartNames
     /// network (Steam Frame's Babble runtime), so no PC-side eye/Vive hardware is present but
     /// VRCFaceTracking must still be kept alive to receive it.</summary>
     public const string RemoteFaceTracking = "RemoteFaceTracking";
+    /// <summary>Steam Frame measured floor fix: VRSM commits the chaperone floor on an avatar OSC
+    /// button (controller-on-floor probe, or stand-and-press), replacing the standalone daemon.
+    /// Opt-in, seeded on only for the Frame profile. Takes effect on VRSM restart.</summary>
+    public const string FrameFloor = "FrameFloor";
 }
 
 /// <summary>One headset the user owns. The active one decides the session flow and which
@@ -139,7 +143,7 @@ public static class HeadsetProfiles
         Parts = new(StringComparer.OrdinalIgnoreCase)
         {
             [HeadsetPartNames.HotspotKeeper] = true, [HeadsetPartNames.LinkStatus] = true,
-            [HeadsetPartNames.RemoteFaceTracking] = true,
+            [HeadsetPartNames.RemoteFaceTracking] = true, [HeadsetPartNames.FrameFloor] = true,
         },
         HeadsetCommands = new() { new HeadsetCommand { Name = "Babble eye+mouth (VFT)", Command = BabbleBothTrackingCommand } },
     };
