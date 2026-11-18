@@ -36,8 +36,8 @@ public class FrameFloorServiceTests
     }
 
     private static FrameFloorService Service(IFloorMeasureRunner runner, IChatbox chat,
-        Func<HeadsetProfile?>? activeProfile = null, Action? save = null)
-        => new(new MonitorConfig(), activeProfile ?? (() => FrameProfile()), runner, chat, save);
+        Func<HeadsetProfile?>? activeProfile = null, Action? save = null, Action<Action>? dispatch = null)
+        => new(new MonitorConfig(), activeProfile ?? (() => FrameProfile()), runner, chat, save, dispatch ?? (a => a()));
 
     private const string Probe = "/avatar/parameters/VRSM/FloorProbe";
     private const string Standing = "/avatar/parameters/VRSM/FloorStanding";
@@ -115,5 +115,35 @@ public class FrameFloorServiceTests
         var svc = Service(runner, new FakeChatbox());
         svc.OnParameter(Standing, true);
         Assert.Equal(FloorMeasureMode.Standing, runner.LastMode);
+    }
+
+    [Fact]
+    public void OnParameter_dispatches_the_measurement_instead_of_running_it_inline()
+    {
+        // The measurement must not run on the OSC receive thread (it spawns a child and blocks).
+        var runner = new FakeRunner(new FloorMeasureResult("committed", -1.70, 1.60, null));
+        var captured = new List<Action>();
+        var svc = Service(runner, new FakeChatbox(), dispatch: captured.Add);
+        svc.OnParameter(Probe, true);
+        Assert.Equal(0, runner.Calls);   // dispatched off-thread, not run inline
+        Assert.Single(captured);
+        captured[0]();
+        Assert.Equal(1, runner.Calls);
+    }
+
+    [Fact]
+    public void A_second_press_while_a_measurement_is_in_flight_is_ignored()
+    {
+        var runner = new FakeRunner(new FloorMeasureResult("committed", -1.70, 1.60, null));
+        var captured = new List<Action>();
+        var svc = Service(runner, new FakeChatbox(), dispatch: captured.Add);
+        svc.OnParameter(Probe, true);    // scheduled, in-flight
+        svc.OnParameter(Probe, false);
+        svc.OnParameter(Probe, true);    // still in flight -> ignored (no second child)
+        Assert.Single(captured);
+        captured[0]();                   // completes -> clears in-flight
+        svc.OnParameter(Probe, false);
+        svc.OnParameter(Probe, true);    // re-armed
+        Assert.Equal(2, captured.Count);
     }
 }

@@ -38,12 +38,21 @@ public sealed class ChildProcessFloorMeasureRunner : IFloorMeasureRunner
             if (proc is null)
                 return new FloorMeasureResult("failed", 0, null, "Couldn't start the measurement helper.");
 
-            var json = proc.StandardOutput.ReadToEnd();
+            // Start BOTH reads before waiting: ReadToEnd() before WaitForExit deadlocks on a child
+            // that hangs after init, and an undrained stderr pipe can block the child from ever
+            // closing stdout (the classic redirect deadlock). Read async, drain stderr, bound the
+            // wait, and kill on timeout.
+            var stdoutTask = proc.StandardOutput.ReadToEndAsync();
+            var stderrTask = proc.StandardError.ReadToEndAsync();
             if (!proc.WaitForExit(15_000))
             {
                 try { proc.Kill(entireProcessTree: true); } catch { /* already gone */ }
                 return new FloorMeasureResult("failed", 0, null, "The measurement timed out.");
             }
+
+            // The process has exited, so both pipes are closed and these complete without blocking.
+            var json = stdoutTask.GetAwaiter().GetResult();
+            _ = stderrTask.GetAwaiter().GetResult();
 
             if (string.IsNullOrWhiteSpace(json))
                 return new FloorMeasureResult("failed", 0, null, "No result from the measurement helper.");

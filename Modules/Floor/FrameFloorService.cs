@@ -33,21 +33,29 @@ public sealed class FrameFloorService
     private readonly IFloorMeasureRunner _runner;
     private readonly IChatbox _chatbox;
     private readonly System.Action? _save;
+    private readonly System.Action<System.Action> _dispatch;
 
     private readonly Dictionary<string, bool> _last = new(System.StringComparer.OrdinalIgnoreCase);
+    private int _inFlight;   // 0 = idle, 1 = a measurement child is running
 
+    /// <param name="dispatch">Runs the measurement work off the caller's thread. Defaults to
+    /// <see cref="System.Threading.Tasks.Task.Run(System.Action)"/> — the OSC receive loop must not
+    /// block while a child process does OpenVR init + a chaperone commit (seconds, up to a 15 s
+    /// timeout). Tests pass a synchronous or deferred dispatcher.</param>
     public FrameFloorService(
         MonitorConfig config,
         System.Func<HeadsetProfile?> activeProfile,
         IFloorMeasureRunner runner,
         IChatbox chatbox,
-        System.Action? save = null)
+        System.Action? save = null,
+        System.Action<System.Action>? dispatch = null)
     {
         _config = config;
         _activeProfile = activeProfile;
         _runner = runner;
         _chatbox = chatbox;
         _save = save;
+        _dispatch = dispatch ?? (a => System.Threading.Tasks.Task.Run(a));
     }
 
     /// <summary>The config this service reads/writes — exposed for tests.</summary>
@@ -66,12 +74,26 @@ public sealed class FrameFloorService
             var was = _last.TryGetValue(address, out var v) && v;
             _last[address] = now;
 
-            if (now && !was) Trigger(mode.Value);   // rising edge only
+            if (now && !was) DispatchTrigger(mode.Value);   // rising edge only
         }
         catch (System.Exception ex)
         {
             Log.Debug("FrameFloor", $"OSC handler threw: {ex.Message}");
         }
+    }
+
+    /// <summary>Runs the measurement off the OSC thread, with a single-flight guard so a second press
+    /// while a child is still measuring is dropped rather than spawning an overlapping commit.</summary>
+    private void DispatchTrigger(FloorMeasureMode mode)
+    {
+        if (System.Threading.Interlocked.CompareExchange(ref _inFlight, 1, 0) != 0) return;
+
+        _dispatch(() =>
+        {
+            try { Trigger(mode); }
+            catch (System.Exception ex) { Log.Debug("FrameFloor", $"Measurement threw: {ex.Message}"); }
+            finally { System.Threading.Interlocked.Exchange(ref _inFlight, 0); }
+        });
     }
 
     private FloorMeasureMode? Match(string address)
