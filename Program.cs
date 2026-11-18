@@ -32,6 +32,39 @@ static class Program
             return;
         }
 
+        // MCP-server mode: run the proc-thaw stdio server instead of the tray, so coding agents can
+        // resume a process this app's session-suspend froze (e.g. a Unity editor with all threads
+        // suspended). Like --dump-battery, this runs BEFORE the single-instance mutex on purpose: it
+        // is an independent process that never starts the tray and must coexist with a live tray
+        // instance (including the one that did the freezing). stdout is the JSON-RPC stream.
+        if (args.Length > 0 && args[0] == "--mcp")
+        {
+#if INCLUDE_PROC_THAW_MCP
+            Modules.Mcp.McpServerHost.RunAsync(args).GetAwaiter().GetResult();
+            return;
+#else
+            Console.Error.WriteLine(
+                "This build was compiled with -p:IncludeProcThawMcp=false; the proc-thaw MCP server is not available.");
+            Environment.Exit(2);
+            return;
+#endif
+        }
+
+        // Floor-measure child mode: read device poses in raw tracking space, commit the Steam Frame
+        // chaperone floor at a measured height, print one JSON result, exit. Out-of-process for the
+        // same reason as --dump-battery — the OpenVR commit interop must not take the tray down — and
+        // like it, runs BEFORE the single-instance mutex (short-lived helper, not a second tray).
+        if (args.Length > 0 && args[0] == "--floor-measure")
+        {
+            var mode = args.Length > 1 && args[1].Equals("standing", StringComparison.OrdinalIgnoreCase)
+                ? Modules.Floor.FloorMeasureMode.Standing
+                : Modules.Floor.FloorMeasureMode.Probe;
+            var eye = args.Length > 2 && double.TryParse(args[2], System.Globalization.CultureInfo.InvariantCulture, out var e) ? e : 0;
+            var dll = args.Length > 3 ? args[3] : "";
+            Environment.Exit(Modules.Floor.FrameFloorMeasure.RunAsChildProcess(mode, eye, dll));
+            return;
+        }
+
         using var singleInstanceMutex = new Mutex(initiallyOwned: true, SingleInstanceMutexName, out var createdNew);
         if (!createdNew)
         {
