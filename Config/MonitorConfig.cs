@@ -805,12 +805,25 @@ public sealed class AudioConfig
     /// <summary>Off by default: this changes a system-wide setting, which should be deliberate.</summary>
     public bool Enabled { get; set; }
 
-    /// <summary>Endpoint to use while the headset is on — normally Virtual Desktop's, which only
-    /// exists while it is streaming, so it is routinely absent.</summary>
+    /// <summary>Legacy, bind-only: the old single global VR playback endpoint. Kept settable so the
+    /// configuration binder still fills it from an existing appsettings.json, but [JsonIgnore] stops
+    /// Save from writing it back — AudioConfigMigration moves its value onto the Quest profile's
+    /// <see cref="HeadsetProfile.VrPlaybackDeviceId"/> on load, then clears it. Per-headset now.</summary>
+    [JsonIgnore]
     public string VrDeviceId { get; set; } = "";
 
-    /// <summary>Endpoint to use once the headset is off.</summary>
+    /// <summary>Legacy, bind-only: the old away endpoint. Bound from old JSON, not re-saved
+    /// ([JsonIgnore]); AudioConfigMigration copies it into <see cref="AwayPlaybackDeviceId"/> on load.</summary>
+    [JsonIgnore]
     public string AwayDeviceId { get; set; } = "";
+
+    /// <summary>The normal playback device restored once the headset is off (the user's desk
+    /// headphones). Global — the same regardless of which headset was in use.</summary>
+    public string AwayPlaybackDeviceId { get; set; } = "";
+
+    /// <summary>The normal recording device restored once the headset is off (the user's desk mic).
+    /// Global, symmetric with <see cref="AwayPlaybackDeviceId"/>.</summary>
+    public string AwayRecordingDeviceId { get; set; } = "";
 
     /// <summary>Endpoints that must never become the default, enforced even when Windows selects
     /// one on its own — which it does whenever hardware arrives.</summary>
@@ -1079,6 +1092,7 @@ public sealed class MonitorConfig
                     else
                         ManagedAppDefaults.AddNewlyIntroducedApps(loaded);
                     HeadsetProfiles.SeedDefaults(loaded);
+                    AudioConfigMigration.Apply(loaded);
                     return loaded;
                 }
 

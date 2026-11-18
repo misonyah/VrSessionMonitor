@@ -154,4 +154,37 @@ public class HeadsetProfilesTests
     {
         Assert.Empty(new MonitorConfig().SeededOpenXrRuntimeIds);
     }
+
+    [Fact]
+    public void HeadsetProfile_audio_device_ids_default_to_empty_and_round_trip()
+    {
+        Assert.Equal("", new HeadsetProfile().VrPlaybackDeviceId);
+        Assert.Equal("", new HeadsetProfile().VrRecordingDeviceId);
+        var p = new HeadsetProfile { VrPlaybackDeviceId = "{spk}", VrRecordingDeviceId = "{mic}" };
+        Assert.Equal("{spk}", p.VrPlaybackDeviceId);
+        Assert.Equal("{mic}", p.VrRecordingDeviceId);
+    }
+
+    [Fact]
+    public void Seeded_frame_keeps_mic_unmuted_and_quest_does_not()
+    {
+        var c = new MonitorConfig();
+        HeadsetProfiles.SeedDefaults(c);
+        Assert.True(HeadsetProfiles.Find(c, HeadsetProfiles.FrameId)!.Part(HeadsetPartNames.KeepHeadsetMicUnmuted));
+        Assert.False(HeadsetProfiles.Find(c, HeadsetProfiles.QuestId)!.Part(HeadsetPartNames.KeepHeadsetMicUnmuted));
+    }
+
+    [Fact]
+    public void Loading_a_config_with_the_old_AwayDeviceId_key_migrates_it_to_AwayPlaybackDeviceId()
+    {
+        var path = Path.Combine(Path.GetTempPath(), "vsm-audiomig-" + Path.GetRandomFileName() + ".json");
+        File.WriteAllText(path, "{\"Audio\":{\"Enabled\":true,\"AwayDeviceId\":\"{senn}\",\"VrDeviceId\":\"{vd}\"}}");
+        try
+        {
+            var c = MonitorConfig.LoadOrCreateDefault(path);
+            Assert.Equal("{senn}", c.Audio.AwayPlaybackDeviceId);
+            Assert.Equal("{vd}", HeadsetProfiles.Find(c, HeadsetProfiles.QuestId)!.VrPlaybackDeviceId);
+        }
+        finally { File.Delete(path); }
+    }
 }

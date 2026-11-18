@@ -31,6 +31,11 @@ public static class HeadsetPartNames
     /// button (controller-on-floor probe, or stand-and-press), replacing the standalone daemon.
     /// Opt-in, seeded on only for the Frame profile. Takes effect on VRSM restart.</summary>
     public const string FrameFloor = "FrameFloor";
+    /// <summary>Opt-in: while this headset is active, periodically re-assert its VR recording device's
+    /// endpoint mute to off. For endpoints (like the Frame's Steam Streaming Microphone) that come up
+    /// muted and spuriously re-mute themselves. Seeded on only for the Frame; it means that one device
+    /// won't stay user-muted while active — mute in-app, or turn the part off, instead.</summary>
+    public const string KeepHeadsetMicUnmuted = "KeepHeadsetMicUnmuted";
 }
 
 /// <summary>One headset the user owns. The active one decides the session flow and which
@@ -65,6 +70,12 @@ public sealed class HeadsetProfile
     /// when this headset's session starts (e.g. VDXR for a Quest-over-VD profile, SteamVR for a
     /// Frame profile). Empty = leave the active OpenXR runtime alone for this headset.</summary>
     public string OpenXrRuntime { get; set; } = "";
+    /// <summary>Endpoint id of this headset's speakers, made the default playback device while in-headset.
+    /// Empty = don't switch playback for this headset.</summary>
+    public string VrPlaybackDeviceId { get; set; } = "";
+    /// <summary>Endpoint id of this headset's microphone, made the default recording device while in-headset.
+    /// Empty = don't switch recording for this headset.</summary>
+    public string VrRecordingDeviceId { get; set; } = "";
 
     public bool Part(string name, bool defaultValue = false) =>
         Parts.TryGetValue(name, out var v) ? v : defaultValue;
@@ -144,6 +155,7 @@ public static class HeadsetProfiles
         {
             [HeadsetPartNames.HotspotKeeper] = true, [HeadsetPartNames.LinkStatus] = true,
             [HeadsetPartNames.RemoteFaceTracking] = true, [HeadsetPartNames.FrameFloor] = true,
+            [HeadsetPartNames.KeepHeadsetMicUnmuted] = true,
         },
         HeadsetCommands = new() { new HeadsetCommand { Name = "Babble eye+mouth (VFT)", Command = BabbleBothTrackingCommand } },
     };
