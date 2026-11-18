@@ -1,0 +1,119 @@
+using System;
+using System.Collections.Generic;
+using VrSessionMonitor.Config;
+using VrSessionMonitor.Modules.Floor;
+using Xunit;
+
+namespace VrSessionMonitor.Tests;
+
+public class FrameFloorServiceTests
+{
+    private sealed class FakeRunner : IFloorMeasureRunner
+    {
+        private readonly FloorMeasureResult _result;
+        public FakeRunner(FloorMeasureResult result) => _result = result;
+        public int Calls { get; private set; }
+        public FloorMeasureMode LastMode { get; private set; }
+        public FloorMeasureResult Measure(FloorMeasureMode mode, double storedEyeHeight)
+        {
+            Calls++;
+            LastMode = mode;
+            return _result;
+        }
+    }
+
+    private sealed class FakeChatbox : IChatbox
+    {
+        public List<string> Sent { get; } = new();
+        public void Send(string text) => Sent.Add(text);
+    }
+
+    private static HeadsetProfile FrameProfile(bool part = true)
+    {
+        var p = new HeadsetProfile { Id = "frame" };
+        p.Parts[HeadsetPartNames.FrameFloor] = part;
+        return p;
+    }
+
+    private static FrameFloorService Service(IFloorMeasureRunner runner, IChatbox chat,
+        Func<HeadsetProfile?>? activeProfile = null, Action? save = null)
+        => new(new MonitorConfig(), activeProfile ?? (() => FrameProfile()), runner, chat, save);
+
+    private const string Probe = "/avatar/parameters/VRSM/FloorProbe";
+    private const string Standing = "/avatar/parameters/VRSM/FloorStanding";
+
+    [Fact]
+    public void A_rising_edge_on_the_probe_param_runs_a_probe_and_stores_eye_height()
+    {
+        var runner = new FakeRunner(new FloorMeasureResult("committed", -1.70, 1.60, null));
+        var chat = new FakeChatbox();
+        var saved = 0;
+        var svc = Service(runner, chat, save: () => saved++);
+        svc.OnParameter(Probe, true);
+        Assert.Equal(FloorMeasureMode.Probe, runner.LastMode);
+        Assert.Equal(1.60, svc.Config.FrameFloor.LearnedEyeHeightMeters, 3);
+        Assert.True(saved > 0);
+        Assert.Contains(chat.Sent, t => t.Contains("floor", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public void A_held_or_repeated_true_commits_only_once()
+    {
+        var runner = new FakeRunner(new FloorMeasureResult("committed", -1.70, 1.60, null));
+        var svc = Service(runner, new FakeChatbox());
+        svc.OnParameter(Probe, true);
+        svc.OnParameter(Probe, true);   // resend, no falling edge between
+        Assert.Equal(1, runner.Calls);
+    }
+
+    [Fact]
+    public void Releasing_and_pressing_again_commits_a_second_time()
+    {
+        var runner = new FakeRunner(new FloorMeasureResult("committed", -1.70, 1.60, null));
+        var svc = Service(runner, new FakeChatbox());
+        svc.OnParameter(Probe, true);
+        svc.OnParameter(Probe, false);
+        svc.OnParameter(Probe, true);
+        Assert.Equal(2, runner.Calls);
+    }
+
+    [Fact]
+    public void A_noop_result_chatboxes_the_reason_and_stores_nothing()
+    {
+        var runner = new FakeRunner(new FloorMeasureResult("noop", 0, null, "Put a controller on the floor first"));
+        var chat = new FakeChatbox();
+        var svc = Service(runner, chat);
+        svc.OnParameter(Standing, true);
+        Assert.Equal(0, svc.Config.FrameFloor.LearnedEyeHeightMeters);
+        Assert.Contains(chat.Sent, t => t.Contains("controller", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public void A_failed_child_chatboxes_failure_stores_nothing_and_never_throws()
+    {
+        var runner = new FakeRunner(new FloorMeasureResult("failed", 0, null, "SteamVR isn't running."));
+        var chat = new FakeChatbox();
+        var svc = Service(runner, chat);
+        svc.OnParameter(Probe, true);   // must not throw
+        Assert.Equal(0, svc.Config.FrameFloor.LearnedEyeHeightMeters);
+        Assert.NotEmpty(chat.Sent);
+    }
+
+    [Fact]
+    public void Nothing_runs_when_the_active_profile_lacks_the_floor_part()
+    {
+        var runner = new FakeRunner(new FloorMeasureResult("committed", -1.70, 1.60, null));
+        var svc = Service(runner, new FakeChatbox(), activeProfile: () => FrameProfile(part: false));
+        svc.OnParameter(Probe, true);
+        Assert.Equal(0, runner.Calls);
+    }
+
+    [Fact]
+    public void A_standing_press_runs_a_standing_measure()
+    {
+        var runner = new FakeRunner(new FloorMeasureResult("committed", -1.40, null, null));
+        var svc = Service(runner, new FakeChatbox());
+        svc.OnParameter(Standing, true);
+        Assert.Equal(FloorMeasureMode.Standing, runner.LastMode);
+    }
+}
