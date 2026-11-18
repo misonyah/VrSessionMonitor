@@ -2632,6 +2632,46 @@ public sealed class SettingsForm : Form
             Margin = new Padding(3, 2, 3, 6),
         });
 
+        // --- Steam Frame floor fix (the FrameFloor part) -----------------------------------------
+        layout.Controls.Add(new Label
+        {
+            Text = "Steam Frame floor (OSC buttons)",
+            AutoSize = true,
+            Font = new Font(Font, FontStyle.Bold),
+            Margin = new Padding(3, 14, 3, 2),
+        });
+        layout.Controls.Add(new Label
+        {
+            Text = "Enable the \"FrameFloor\" part on the Frame profile (Headsets tab). Then an avatar "
+                   + "button sets the floor: lay a controller on the ground and press (probe), or stand "
+                   + "upright and press (uses your learned height). Nothing is automatic. Takes effect on restart.",
+            AutoSize = true,
+            MaximumSize = new Size(560, 0),
+            ForeColor = SystemColors.GrayText,
+            Margin = new Padding(3, 0, 3, 6),
+        });
+        layout.Controls.Add(BuildTextRow("Probe button parameter", _config.FrameFloor.ProbeParam,
+            v => { _config.FrameFloor.ProbeParam = v.Trim(); _config.Save(_configPath); }));
+        layout.Controls.Add(BuildTextRow("Standing button parameter", _config.FrameFloor.StandingParam,
+            v => { _config.FrameFloor.StandingParam = v.Trim(); _config.Save(_configPath); }));
+
+        var eyeRow = new FlowLayoutPanel { AutoSize = true };
+        eyeRow.Controls.Add(new Label { Text = "Learned eye-height:", AutoSize = true, Width = 170, Margin = new Padding(3, 6, 3, 3) });
+        var eyeLabel = new Label { AutoSize = true, Margin = new Padding(3, 6, 3, 3) };
+        void RefreshEyeHeight() => eyeLabel.Text = _config.FrameFloor.LearnedEyeHeightMeters > 0
+            ? _config.FrameFloor.LearnedEyeHeightMeters.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture) + " m"
+            : "(not set — do a floor probe)";
+        RefreshEyeHeight();
+        eyeRow.Controls.Add(eyeLabel);
+        var clearEye = new Button { Text = "Clear", AutoSize = true, Margin = new Padding(8, 2, 3, 3) };
+        clearEye.Click += (_, _) => { _config.FrameFloor.LearnedEyeHeightMeters = 0; _config.Save(_configPath); RefreshEyeHeight(); };
+        eyeRow.Controls.Add(clearEye);
+        layout.Controls.Add(eyeRow);
+
+        var floorChatbox = new CheckBox { Text = "Confirm floor changes in the VRChat chatbox", Checked = _config.FrameFloor.ChatboxFeedback, AutoSize = true, Margin = new Padding(3, 4, 3, 3) };
+        floorChatbox.CheckedChanged += (_, _) => { _config.FrameFloor.ChatboxFeedback = floorChatbox.Checked; _config.Save(_configPath); };
+        layout.Controls.Add(floorChatbox);
+
         _audioTab.Controls.Add(layout);
         RefreshAudioDevices();
         return _audioTab;
