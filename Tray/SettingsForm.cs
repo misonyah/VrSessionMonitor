@@ -85,8 +85,8 @@ public sealed class SettingsForm : Form
     // HA-off build has to compile too.
     private ListView? _bluetoothDeviceList;
     private TabPage? _audioTab;
-    private ComboBox? _audioVrCombo;
     private ComboBox? _audioAwayCombo;
+    private ComboBox? _audioAwayMicCombo;
     private CheckedListBox? _audioBlockList;
     private bool _populatingAudioBlockList;
     private int _statusRowCount;
@@ -1384,6 +1384,9 @@ public sealed class SettingsForm : Form
         // (synced into its profile); other headsets get a comma-separated hosts field here.
         var headsetsGroup = new GroupBox { Text = "Headsets", AutoSize = true, Padding = new Padding(8), MinimumSize = new Size(380, 0) };
         var headsetsLayout = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, AutoSize = true, WrapContents = false };
+        // Endpoint lists for the per-headset VR speaker/mic pickers, read once and shared across profiles.
+        var playbackEntries = _owner.GetAudioPlaybackDevices().Select(d => new AudioDeviceEntry(d.Id, d.FriendlyName)).ToList();
+        var recordingEntries = _owner.GetAudioRecordingDevices().Select(d => new AudioDeviceEntry(d.Id, d.FriendlyName)).ToList();
         foreach (var profile in HeadsetProfiles.Effective(_config))
         {
             var pr = profile;
@@ -1397,6 +1400,8 @@ public sealed class SettingsForm : Form
                 headsetsLayout.Controls.Add(BuildCheckbox(k, pr.Parts[k], v => { pr.Parts[k] = v; _config.Save(_configPath); }));
             }
             headsetsLayout.Controls.Add(BuildOpenXrRuntimeRow(pr));
+            headsetsLayout.Controls.Add(BuildHeadsetAudioRow("VR speakers", playbackEntries, pr.VrPlaybackDeviceId, v => pr.VrPlaybackDeviceId = v));
+            headsetsLayout.Controls.Add(BuildHeadsetAudioRow("VR microphone", recordingEntries, pr.VrRecordingDeviceId, v => pr.VrRecordingDeviceId = v));
         }
         headsetsGroup.Controls.Add(headsetsLayout);
         layout.Controls.Add(headsetsGroup);
@@ -1451,6 +1456,35 @@ public sealed class SettingsForm : Form
         combo.SelectedIndexChanged += (_, _) =>
         {
             pr.OpenXrRuntime = ((OpenXrItem)combo.SelectedItem!).Path;
+            _config.Save(_configPath);
+        };
+
+        row.Controls.Add(combo);
+        return row;
+    }
+
+    /// <summary>Per-headset VR speaker / microphone picker. Same shape as the OpenXR row: a
+    /// "— don't switch —" empty default, the current value marked, and a stored-but-missing endpoint
+    /// kept selectable as "(not installed)" so it is visible rather than silently cleared (VD's and
+    /// Steam Streaming's endpoints vanish when not streaming).</summary>
+    private Control BuildHeadsetAudioRow(string caption, IReadOnlyList<AudioDeviceEntry> entries, string current, Action<string> set)
+    {
+        var row = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, AutoSize = true, WrapContents = false, Margin = new Padding(3, 2, 3, 2) };
+        row.Controls.Add(new Label { Text = caption, AutoSize = true, Width = 110, Margin = new Padding(3, 6, 6, 3) });
+
+        var combo = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 300, Margin = new Padding(3) };
+        combo.Items.Add(new AudioDeviceEntry("", "— don't switch —"));
+        foreach (var e in entries) combo.Items.Add(e);
+
+        if (!string.IsNullOrEmpty(current) && entries.All(e => !string.Equals(e.Id, current, StringComparison.OrdinalIgnoreCase)))
+            combo.Items.Add(new AudioDeviceEntry(current, ShortenDeviceId(current) + " (not installed)"));
+
+        combo.SelectedItem = combo.Items.OfType<AudioDeviceEntry>()
+            .FirstOrDefault(e => string.Equals(e.Id, current, StringComparison.OrdinalIgnoreCase)) ?? combo.Items[0];
+
+        combo.SelectedIndexChanged += (_, _) =>
+        {
+            set(combo.SelectedItem is AudioDeviceEntry e ? e.Id : "");
             _config.Save(_configPath);
         };
 
@@ -2574,10 +2608,21 @@ public sealed class SettingsForm : Form
             Margin = new Padding(20, 0, 3, 8),
         });
 
-        _audioVrCombo = AddAudioDeviceRow(layout, "While wearing the headset:",
-            v => _config.Audio.VrDeviceId = v);
-        _audioAwayCombo = AddAudioDeviceRow(layout, "When the headset is off:",
-            v => _config.Audio.AwayDeviceId = v);
+        // The per-headset VR speaker/mic now live on the Headsets tab (each headset's own endpoints).
+        // These two are the global "away" devices — the normal desk headphones + mic, restored when
+        // the headset comes off, the same regardless of which headset was in use.
+        layout.Controls.Add(new Label
+        {
+            Text = "Your normal (away) devices — the VR speakers/mic are per-headset on the Headsets tab.",
+            AutoSize = true,
+            MaximumSize = new Size(560, 0),
+            ForeColor = SystemColors.GrayText,
+            Margin = new Padding(3, 2, 3, 2),
+        });
+        _audioAwayCombo = AddAudioDeviceRow(layout, "Away speakers:",
+            v => _config.Audio.AwayPlaybackDeviceId = v);
+        _audioAwayMicCombo = AddAudioDeviceRow(layout, "Away microphone:",
+            v => _config.Audio.AwayRecordingDeviceId = v);
 
         var delayRow = new FlowLayoutPanel { AutoSize = true };
         delayRow.Controls.Add(new Label { Text = "Wait before switching:", AutoSize = true, Margin = new Padding(3, 6, 3, 3) });
@@ -2702,25 +2747,27 @@ public sealed class SettingsForm : Form
     /// <summary>Re-reads the endpoint list and rebuilds every picker, preserving selections.</summary>
     public void RefreshAudioDevices()
     {
-        if (_audioVrCombo is null || _audioAwayCombo is null || _audioBlockList is null) return;
+        if (_audioAwayCombo is null || _audioAwayMicCombo is null || _audioBlockList is null) return;
 
         var entries = _owner.GetAudioPlaybackDevices()
+            .Select(d => new AudioDeviceEntry(d.Id, d.FriendlyName)).ToList();
+        var micEntries = _owner.GetAudioRecordingDevices()
             .Select(d => new AudioDeviceEntry(d.Id, d.FriendlyName)).ToList();
 
         // Keep a configured device that is not currently present, so choosing Virtual Desktop's
         // endpoint while streaming does not silently clear itself the moment streaming stops.
-        void KeepMissing(string id)
+        static void KeepMissing(List<AudioDeviceEntry> list, string id)
         {
-            if (id is { Length: > 0 } && entries.All(e => !string.Equals(e.Id, id, StringComparison.OrdinalIgnoreCase)))
-                entries.Add(new AudioDeviceEntry(id, "(not connected) " + ShortenDeviceId(id)));
+            if (id is { Length: > 0 } && list.All(e => !string.Equals(e.Id, id, StringComparison.OrdinalIgnoreCase)))
+                list.Add(new AudioDeviceEntry(id, "(not connected) " + ShortenDeviceId(id)));
         }
 
-        KeepMissing(_config.Audio.VrDeviceId);
-        KeepMissing(_config.Audio.AwayDeviceId);
-        foreach (var id in _config.Audio.NeverDefaultDeviceIds) KeepMissing(id);
+        KeepMissing(entries, _config.Audio.AwayPlaybackDeviceId);
+        KeepMissing(micEntries, _config.Audio.AwayRecordingDeviceId);
+        foreach (var id in _config.Audio.NeverDefaultDeviceIds) KeepMissing(entries, id);
 
-        FillCombo(_audioVrCombo, entries, _config.Audio.VrDeviceId);
-        FillCombo(_audioAwayCombo, entries, _config.Audio.AwayDeviceId);
+        FillCombo(_audioAwayCombo, entries, _config.Audio.AwayPlaybackDeviceId);
+        FillCombo(_audioAwayMicCombo, micEntries, _config.Audio.AwayRecordingDeviceId);
 
         // Guarded so the ItemCheck handler treats these as population rather than user intent.
         _populatingAudioBlockList = true;

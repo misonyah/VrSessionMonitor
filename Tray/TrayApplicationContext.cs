@@ -173,6 +173,11 @@ public sealed class TrayApplicationContext : ApplicationContext
     public IReadOnlyList<Modules.Audio.AudioDevice> GetAudioPlaybackDevices() =>
         new Modules.Audio.AudioDeviceController().GetPlaybackDevices();
 
+    /// <summary>Recording (capture) endpoints for the audio settings pickers. Same fail-soft shape
+    /// as <see cref="GetAudioPlaybackDevices"/>.</summary>
+    public IReadOnlyList<Modules.Audio.AudioDevice> GetAudioRecordingDevices() =>
+        new Modules.Audio.AudioDeviceController().GetRecordingDevices();
+
     /// <summary>Everything the scan has seen this run, for the settings picker.</summary>
     public IReadOnlyList<Modules.Bluetooth.BleDeviceSighting> DiscoveredBluetoothDevices() =>
         _bluetooth.Registry.EverSeen.ToList();
