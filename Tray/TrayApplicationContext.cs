@@ -38,6 +38,7 @@ public sealed class TrayApplicationContext : ApplicationContext
     private readonly SessionPriorityService _sessionPriority;
     private readonly Modules.Suspend.SessionSuspendService _sessionSuspend;
     private readonly Modules.Audio.SessionAudioService _sessionAudio;
+    private readonly Modules.Audio.MicUnmuteKeeper? _micKeeper;
     private readonly Modules.Battery.BatteryReminderService _batteryReminder;
 #if INCLUDE_OSC
     private VrChatOscListener? _oscListener;
@@ -298,7 +299,21 @@ public sealed class TrayApplicationContext : ApplicationContext
         // A previous instance killed or crashed mid-session never ran its resume path, leaving its
         // frozen apps stranded. Resume any opted-in app found already frozen before doing anything else.
         _sessionSuspend.ResumeOrphanedFreezes();
-        _sessionAudio = new Modules.Audio.SessionAudioService(_config, new Modules.Audio.AudioDeviceController());
+        // The VR devices follow the active headset. Read the SESSION-scoped id (the orchestrator's,
+        // set for the running session), NOT _headset.ActiveHeadsetId, which clears to "" when the
+        // headset reports offline — that would hand the previous headset's devices on the first
+        // switch after swapping headsets, the exact case this feature exists for.
+        Func<HeadsetProfile?> activeProfile = () => HeadsetProfiles.Find(_config, _orchestrator.ActiveHeadsetId);
+        _sessionAudio = new Modules.Audio.SessionAudioService(_config, new Modules.Audio.AudioDeviceController(),
+            activeProfile: activeProfile);
+
+        // Opt-in mic-unmute keeper (Frame's self-re-muting mic). Tick self-guards on Enabled/part/
+        // context, but only wire it when audio switching is on, mirroring the AFK wiring.
+        if (_config.Audio.Enabled)
+        {
+            _micKeeper = new Modules.Audio.MicUnmuteKeeper(_config, new Modules.Audio.AudioDeviceController(), activeProfile);
+            _sessionAudio.ContextApplied += _micKeeper.OnContextChanged;
+        }
 
         // Battery levels can only be read WHILE a session runs; once SteamVR stops the devices are
         // gone. Sample through the session, report at the end.
@@ -453,7 +468,7 @@ public sealed class TrayApplicationContext : ApplicationContext
         // Freezing background apps frees their RAM for the session; thawed when it ends.
         _steamVr.FullyRunningChanged += running => _sessionSuspend.HandleSteamVrRunningChanged(running);
         // Audio follows the ears, not the session — but a session ending is a certain "headset off".
-        _steamVr.FullyRunningChanged += running => { if (!running) _sessionAudio.OnSessionEnded(); };
+        _steamVr.FullyRunningChanged += running => { if (!running) { _sessionAudio.OnSessionEnded(); _micKeeper?.OnContextChanged(Modules.Audio.ListeningContext.Away); } };
         // A new session starts with VRChat's AFK flag unchanged (usually still false), so no OSC
         // message ever arrives to move audio back into the headset. Forget the old value and let
         // SeedAfkIfUnknownAsync read the current one.
@@ -887,6 +902,7 @@ public sealed class TrayApplicationContext : ApplicationContext
         // Thaw first: a process left frozen looks hung and there is nothing else running that
         // could resume it.
         try { _sessionSuspend?.ResumeAll(); } catch { /* never block shutdown */ }
+        try { _micKeeper?.Dispose(); } catch { /* never block shutdown */ }
         try { _sessionAudio?.Dispose(); } catch { /* never block shutdown */ }
         try { _batteryReminder?.Dispose(); } catch { /* never block shutdown */ }
         try { _sessionPriority?.RestoreOriginalPriorities(); } catch { /* never block shutdown */ }
