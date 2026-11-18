@@ -23,6 +23,12 @@ public sealed class SessionAudioService : IDisposable
     private readonly MonitorConfig _config;
     private readonly IAudioDeviceController _controller;
     private readonly Func<DateTime> _clock;
+    private readonly Func<HeadsetProfile?>? _activeProfile;
+
+    /// <summary>Fires after each successful <see cref="ApplyContext"/> with the context that was
+    /// applied (never when audio control is disabled). The mic-keeper subscribes to start/stop its
+    /// unmute loop on the same ears signal the switch uses.</summary>
+    public event Action<ListeningContext>? ContextApplied;
 
     private readonly object _lock = new();
     private ListeningContext _appliedContext = ListeningContext.Away;
@@ -33,11 +39,13 @@ public sealed class SessionAudioService : IDisposable
     /// <summary>Devices THIS service muted, so restoring never unmutes one the user silenced.</summary>
     private readonly Dictionary<string, string> _mutedByUs = new(StringComparer.OrdinalIgnoreCase);
 
-    public SessionAudioService(MonitorConfig config, IAudioDeviceController controller, Func<DateTime>? clock = null)
+    public SessionAudioService(MonitorConfig config, IAudioDeviceController controller,
+        Func<DateTime>? clock = null, Func<HeadsetProfile?>? activeProfile = null)
     {
         _config = config;
         _controller = controller;
         _clock = clock ?? (() => DateTime.UtcNow);
+        _activeProfile = activeProfile;
     }
 
     /// <summary>Raw AFK signal. True means the user is away from the headset.</summary>
@@ -113,12 +121,16 @@ public sealed class SessionAudioService : IDisposable
 
         try
         {
+            // The active headset supplies the VR devices; the away devices are global. A null
+            // profile means nothing per-headset to switch to — the away devices still apply.
+            var profile = _activeProfile?.Invoke();
+
             var available = _controller.GetPlaybackDevices();
             var current = _controller.GetDefaultPlaybackDevice();
 
             var wanted = AudioSwitchPolicy.ChooseDefault(
                 context, available,
-                _config.Audio.VrDeviceId, _config.Audio.AwayDeviceId,
+                profile?.VrPlaybackDeviceId, _config.Audio.AwayPlaybackDeviceId,
                 _config.Audio.NeverDefaultDeviceIds, current);
 
             if (wanted is not null)
@@ -129,11 +141,31 @@ public sealed class SessionAudioService : IDisposable
                     Log.Warn("Audio", $"Could not switch playback to {wanted.FriendlyName}.");
             }
 
+            // The recording (microphone) switch is the symmetric twin: the headset's mic while
+            // in-headset, the away mic once off. Same pure policy, run against capture endpoints.
+            var captureDevices = _controller.GetRecordingDevices();
+            var currentMic = _controller.GetDefaultRecordingDevice();
+
+            var wantedMic = AudioSwitchPolicy.ChooseDefault(
+                context, captureDevices,
+                profile?.VrRecordingDeviceId, _config.Audio.AwayRecordingDeviceId,
+                _config.Audio.NeverDefaultDeviceIds, currentMic);
+
+            if (wantedMic is not null)
+            {
+                if (_controller.SetDefaultRecordingDevice(wantedMic.Id))
+                    Log.Info("Audio", $"{(context == ListeningContext.InHeadset ? "Headset on" : "Headset off")} — default recording set to {wantedMic.FriendlyName}.");
+                else
+                    Log.Warn("Audio", $"Could not switch recording to {wantedMic.FriendlyName}.");
+            }
+
             // Volume and room-silencing apply to whichever device is now in use, so they run even
             // when the default was already correct and nothing was switched.
             var inUse = wanted ?? current;
             if (context == ListeningContext.InHeadset) ApplyHeadsetAudio(inUse, available);
             else RestoreMutedDevices();
+
+            ContextApplied?.Invoke(context);
         }
         catch (Exception ex)
         {

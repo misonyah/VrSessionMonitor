@@ -13,6 +13,15 @@ public interface IAudioDeviceController
     /// <summary>Returns false when the change was refused; never throws.</summary>
     bool SetDefaultPlaybackDevice(string deviceId);
 
+    /// <summary>Active capture (recording) endpoints — symmetric with <see cref="GetPlaybackDevices"/>.</summary>
+    IReadOnlyList<AudioDevice> GetRecordingDevices();
+    AudioDevice? GetDefaultRecordingDevice();
+
+    /// <summary>Makes a capture endpoint the default recording device for ALL three roles —
+    /// Console, Multimedia, and Communications (the last is what Discord / VRChat read). Returns
+    /// false when any role was refused; never throws.</summary>
+    bool SetDefaultRecordingDevice(string deviceId);
+
     /// <summary>Master volume as 0.0-1.0, or -1 when it could not be read.</summary>
     float GetVolumeScalar(string deviceId);
 
@@ -49,8 +58,18 @@ public sealed class AudioDeviceController : IAudioDeviceController
     private const int DEVICE_STATE_ACTIVE = 0x1;
     private const int STGM_READ = 0x0;
     private const int eRender = 0;
+    private const int eCapture = 1;
     private const int eConsole = 0;
     private const int eMultimedia = 1;
+    private const int eCommunications = 2;
+
+    /// <summary>The endpoint roles a default switch sets. Capture adds Communications (role 2) — the
+    /// Default Communications Device that Discord and VRChat's mic read; miss it and the switch looks
+    /// done while the app keeps the old mic. Playback stays Console+Multimedia only, as it always was
+    /// (adding Communications there would change working output behaviour for no need). Both setters
+    /// iterate this, so it is the single source of truth and the honest thing a test pins.</summary>
+    public static IReadOnlyList<int> DefaultRolesFor(bool capture) =>
+        capture ? new[] { eConsole, eMultimedia, eCommunications } : new[] { eConsole, eMultimedia };
 
     [ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")]
     private class MMDeviceEnumeratorComObject { }
@@ -132,14 +151,17 @@ public sealed class AudioDeviceController : IAudioDeviceController
         int SetEndpointVisibility();
     }
 
-    public IReadOnlyList<AudioDevice> GetPlaybackDevices()
+    public IReadOnlyList<AudioDevice> GetPlaybackDevices() => Enumerate(eRender, "playback");
+    public IReadOnlyList<AudioDevice> GetRecordingDevices() => Enumerate(eCapture, "recording");
+
+    private static List<AudioDevice> Enumerate(int dataFlow, string label)
     {
         var result = new List<AudioDevice>();
 
         try
         {
             var enumerator = (IMMDeviceEnumerator)new MMDeviceEnumeratorComObject();
-            if (enumerator.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE, out var collection) != 0) return result;
+            if (enumerator.EnumAudioEndpoints(dataFlow, DEVICE_STATE_ACTIVE, out var collection) != 0) return result;
             if (collection.GetCount(out var count) != 0) return result;
 
             for (var i = 0; i < count; i++)
@@ -151,27 +173,33 @@ public sealed class AudioDeviceController : IAudioDeviceController
         }
         catch (Exception ex)
         {
-            Log.Warn("Audio", $"Could not enumerate playback devices: {ex.Message}");
+            Log.Warn("Audio", $"Could not enumerate {label} devices: {ex.Message}");
         }
 
         return result;
     }
 
-    public AudioDevice? GetDefaultPlaybackDevice()
+    public AudioDevice? GetDefaultPlaybackDevice() => GetDefaultEndpoint(eRender, "playback");
+    public AudioDevice? GetDefaultRecordingDevice() => GetDefaultEndpoint(eCapture, "recording");
+
+    private static AudioDevice? GetDefaultEndpoint(int dataFlow, string label)
     {
         try
         {
             var enumerator = (IMMDeviceEnumerator)new MMDeviceEnumeratorComObject();
-            return enumerator.GetDefaultAudioEndpoint(eRender, eConsole, out var device) == 0 ? Describe(device) : null;
+            return enumerator.GetDefaultAudioEndpoint(dataFlow, eConsole, out var device) == 0 ? Describe(device) : null;
         }
         catch (Exception ex)
         {
-            Log.Debug("Audio", $"Could not read the default playback device: {ex.Message}");
+            Log.Debug("Audio", $"Could not read the default {label} device: {ex.Message}");
             return null;
         }
     }
 
-    public bool SetDefaultPlaybackDevice(string deviceId)
+    public bool SetDefaultPlaybackDevice(string deviceId) => SetDefault(deviceId, capture: false, "playback");
+    public bool SetDefaultRecordingDevice(string deviceId) => SetDefault(deviceId, capture: true, "recording");
+
+    private static bool SetDefault(string deviceId, bool capture, string label)
     {
         if (string.IsNullOrWhiteSpace(deviceId)) return false;
 
@@ -180,15 +208,17 @@ public sealed class AudioDeviceController : IAudioDeviceController
             var config = (IPolicyConfig)new PolicyConfigComObject();
 
             // Console covers system sounds and most applications; Multimedia is what games and
-            // players use. Setting one without the other splits audio across two devices.
-            var console = config.SetDefaultEndpoint(deviceId, eConsole);
-            var multimedia = config.SetDefaultEndpoint(deviceId, eMultimedia);
-            return console == 0 && multimedia == 0;
+            // players use; Communications (capture only) is what comms apps read. Setting fewer
+            // roles than the app looks at splits audio across devices or leaves the old one in use.
+            var ok = true;
+            foreach (var role in DefaultRolesFor(capture))
+                ok &= config.SetDefaultEndpoint(deviceId, role) == 0;
+            return ok;
         }
         catch (Exception ex)
         {
             // The interface is undocumented; a Windows change that moves or removes it lands here.
-            Log.Warn("Audio", $"Could not set the default playback device: {ex.Message}. Automatic audio switching is unavailable on this build of Windows.");
+            Log.Warn("Audio", $"Could not set the default {label} device: {ex.Message}. Automatic audio switching is unavailable on this build of Windows.");
             return false;
         }
     }
@@ -218,13 +248,20 @@ public sealed class AudioDeviceController : IAudioDeviceController
 
     private const int CLSCTX_ALL = 23;
 
-    /// <summary>Resolves an endpoint's volume control, or null when the device is gone or refuses.</summary>
+    /// <summary>Resolves an endpoint's volume control, or null when the device is gone or refuses.
+    /// Searches render then capture endpoints, so the mic-keeper can read/clear a capture device's
+    /// mute by the same id the switch uses.</summary>
     private static IAudioEndpointVolume? OpenVolume(string deviceId)
+    {
+        return OpenVolumeIn(eRender, deviceId) ?? OpenVolumeIn(eCapture, deviceId);
+    }
+
+    private static IAudioEndpointVolume? OpenVolumeIn(int dataFlow, string deviceId)
     {
         try
         {
             var enumerator = (IMMDeviceEnumerator)new MMDeviceEnumeratorComObject();
-            if (enumerator.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE, out var collection) != 0) return null;
+            if (enumerator.EnumAudioEndpoints(dataFlow, DEVICE_STATE_ACTIVE, out var collection) != 0) return null;
             if (collection.GetCount(out var count) != 0) return null;
 
             for (var i = 0; i < count; i++)

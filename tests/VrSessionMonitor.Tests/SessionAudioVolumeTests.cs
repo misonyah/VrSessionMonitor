@@ -38,6 +38,11 @@ public class SessionAudioVolumeTests
             return Default is not null;
         }
 
+        // Render-only fake: no capture endpoints, so the recording path is a no-op here.
+        public IReadOnlyList<AudioDevice> GetRecordingDevices() => System.Array.Empty<AudioDevice>();
+        public AudioDevice? GetDefaultRecordingDevice() => null;
+        public bool SetDefaultRecordingDevice(string deviceId) => false;
+
         public float GetVolumeScalar(string deviceId) => Volume.TryGetValue(deviceId, out var v) ? v : 0.5f;
         public bool SetVolumeScalar(string deviceId, float scalar) { Volume[deviceId] = scalar; return true; }
         public bool? GetMute(string deviceId) => Muted.TryGetValue(deviceId, out var m) ? m : false;
@@ -54,20 +59,26 @@ public class SessionAudioVolumeTests
     {
         var config = new MonitorConfig();
         config.Audio.Enabled = true;
-        config.Audio.VrDeviceId = Vd.Id;
-        config.Audio.AwayDeviceId = Sennheiser.Id;
+        config.Audio.AwayPlaybackDeviceId = Sennheiser.Id;
         config.Audio.SwitchDelaySeconds = 0;
         config.Audio.SetVrDeviceToFullVolume = true;
         config.Audio.MuteOtherDevicesInVr = muteOthers;
         return config;
     }
 
+    // The VR playback device is now supplied per-headset. These playback tests inject a profile
+    // naming it, replacing the old global Audio.VrDeviceId.
+    private static System.Func<HeadsetProfile?> VrProfile => () => new HeadsetProfile { VrPlaybackDeviceId = Vd.Id };
+
+    private static SessionAudioService Svc(MonitorConfig config, IAudioDeviceController controller)
+        => new(config, controller, activeProfile: VrProfile);
+
     [Fact]
     public void Entering_the_headset_raises_its_volume_to_full()
     {
         var fake = new FakeController();
         fake.Volume[Vd.Id] = 0.30f;
-        var svc = new SessionAudioService(Config(), fake);
+        var svc = Svc(Config(), fake);
 
         svc.ApplyContext(ListeningContext.InHeadset);
 
@@ -81,7 +92,7 @@ public class SessionAudioVolumeTests
         var fake = new FakeController();
         fake.Muted[Vd.Id] = true;
         fake.Volume[Vd.Id] = 0.20f;
-        var svc = new SessionAudioService(Config(), fake);
+        var svc = Svc(Config(), fake);
 
         svc.ApplyContext(ListeningContext.InHeadset);
 
@@ -97,7 +108,7 @@ public class SessionAudioVolumeTests
         // to, so identical values must not be written.
         var fake = new FakeController();
         fake.Volume[Vd.Id] = 1.0f;
-        var svc = new SessionAudioService(Config(), fake);
+        var svc = Svc(Config(), fake);
 
         svc.ApplyContext(ListeningContext.InHeadset);
 
@@ -110,7 +121,7 @@ public class SessionAudioVolumeTests
         var fake = new FakeController();
         var config = Config();
         config.Audio.VrDeviceVolumePercent = 80;
-        var svc = new SessionAudioService(config, fake);
+        var svc = Svc(config, fake);
 
         svc.ApplyContext(ListeningContext.InHeadset);
 
@@ -124,7 +135,7 @@ public class SessionAudioVolumeTests
         fake.Volume[Vd.Id] = 0.30f;
         var config = Config();
         config.Audio.SetVrDeviceToFullVolume = false;
-        var svc = new SessionAudioService(config, fake);
+        var svc = Svc(config, fake);
 
         svc.ApplyContext(ListeningContext.InHeadset);
 
@@ -135,7 +146,7 @@ public class SessionAudioVolumeTests
     public void Other_devices_are_muted_only_when_asked()
     {
         var fake = new FakeController();
-        var svc = new SessionAudioService(Config(muteOthers: false), fake);
+        var svc = Svc(Config(muteOthers: false), fake);
 
         svc.ApplyContext(ListeningContext.InHeadset);
 
@@ -146,7 +157,7 @@ public class SessionAudioVolumeTests
     public void Other_devices_are_muted_but_the_headset_is_not()
     {
         var fake = new FakeController();
-        var svc = new SessionAudioService(Config(muteOthers: true), fake);
+        var svc = Svc(Config(muteOthers: true), fake);
 
         svc.ApplyContext(ListeningContext.InHeadset);
 
@@ -159,7 +170,7 @@ public class SessionAudioVolumeTests
     public void Leaving_the_headset_unmutes_what_we_muted()
     {
         var fake = new FakeController();
-        var svc = new SessionAudioService(Config(muteOthers: true), fake);
+        var svc = Svc(Config(muteOthers: true), fake);
         svc.ApplyContext(ListeningContext.InHeadset);
 
         svc.ApplyContext(ListeningContext.Away);
@@ -173,7 +184,7 @@ public class SessionAudioVolumeTests
         // We never muted it, so unmuting it would be overriding a choice the user made.
         var fake = new FakeController();
         fake.Muted[Tv.Id] = true;
-        var svc = new SessionAudioService(Config(muteOthers: true), fake);
+        var svc = Svc(Config(muteOthers: true), fake);
 
         svc.ApplyContext(ListeningContext.InHeadset);
         svc.ApplyContext(ListeningContext.Away);
@@ -187,7 +198,7 @@ public class SessionAudioVolumeTests
         // Leaving speakers silent with nothing running to explain why is worse than the problem it
         // was solving.
         var fake = new FakeController();
-        var svc = new SessionAudioService(Config(muteOthers: true), fake);
+        var svc = Svc(Config(muteOthers: true), fake);
         svc.ApplyContext(ListeningContext.InHeadset);
 
         svc.Dispose();
@@ -203,7 +214,7 @@ public class SessionAudioVolumeTests
         fake.Volume[Vd.Id] = 0.30f;
         var config = Config(muteOthers: true);
         config.Audio.Enabled = false;
-        var svc = new SessionAudioService(config, fake);
+        var svc = Svc(config, fake);
 
         svc.ApplyContext(ListeningContext.InHeadset);
 
