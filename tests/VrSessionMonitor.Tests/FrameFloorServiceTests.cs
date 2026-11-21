@@ -146,4 +146,41 @@ public class FrameFloorServiceTests
         svc.OnParameter(Probe, true);    // re-armed
         Assert.Equal(2, captured.Count);
     }
+
+    // CommitNow is the on-demand entry (a tray menu action / a global hotkey) for the exact spot the
+    // OSC button can't reach: stuck at SteamVR Room Setup before VRChat has loaded, so there is no
+    // avatar and no OSC. It runs the SAME guarded, single-flight, off-thread path as a button press.
+
+    [Fact]
+    public void CommitNow_runs_the_requested_measure_through_the_guarded_path()
+    {
+        var runner = new FakeRunner(new FloorMeasureResult("committed", -1.60, null, null));
+        var svc = Service(runner, new FakeChatbox());
+        svc.CommitNow(FloorMeasureMode.Standing);
+        Assert.Equal(1, runner.Calls);
+        Assert.Equal(FloorMeasureMode.Standing, runner.LastMode);
+    }
+
+    [Fact]
+    public void CommitNow_respects_the_floor_part_guard()
+    {
+        var runner = new FakeRunner(new FloorMeasureResult("committed", -1.60, null, null));
+        var svc = Service(runner, new FakeChatbox(), activeProfile: () => FrameProfile(part: false));
+        svc.CommitNow(FloorMeasureMode.Standing);
+        Assert.Equal(0, runner.Calls);
+    }
+
+    [Fact]
+    public void CommitNow_dispatches_off_thread_and_is_single_flight()
+    {
+        var runner = new FakeRunner(new FloorMeasureResult("committed", -1.60, null, null));
+        var captured = new List<Action>();
+        var svc = Service(runner, new FakeChatbox(), dispatch: captured.Add);
+        svc.CommitNow(FloorMeasureMode.Standing);   // scheduled, in-flight
+        svc.CommitNow(FloorMeasureMode.Standing);   // still in flight -> ignored
+        Assert.Single(captured);
+        Assert.Equal(0, runner.Calls);
+        captured[0]();
+        Assert.Equal(1, runner.Calls);
+    }
 }

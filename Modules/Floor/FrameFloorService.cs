@@ -82,6 +82,13 @@ public sealed class FrameFloorService
         }
     }
 
+    /// <summary>On-demand commit for the spot the OSC button can't reach: stuck at SteamVR Room Setup
+    /// before VRChat loads, so there is no avatar and no OSC. A tray menu action / global hotkey calls
+    /// this. Same guarded, single-flight, off-thread path as a button press — the active profile must
+    /// still carry the <see cref="HeadsetPartNames.FrameFloor"/> part, and Standing still needs a
+    /// learned eye-height (chatbox feedback simply no-ops when VRChat isn't up to receive it).</summary>
+    public void CommitNow(FloorMeasureMode mode) => DispatchTrigger(mode);
+
     /// <summary>Runs the measurement off the OSC thread, with a single-flight guard so a second press
     /// while a child is still measuring is dropped rather than spawning an overlapping commit.</summary>
     private void DispatchTrigger(FloorMeasureMode mode)
