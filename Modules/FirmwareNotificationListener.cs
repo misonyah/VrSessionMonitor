@@ -38,6 +38,12 @@ public sealed class FirmwareNotificationListener : IDisposable
     public string? LastEventSummary { get; private set; }
     public DateTime? LastEventAtUtc { get; private set; }
 
+    /// <summary>A lone auto_reset is normal; auto_resets that keep firing mean the heal isn't
+    /// sticking and the tracker needs a physical power-cycle. 3 within 2 minutes trips one alert,
+    /// then quiet for 10 minutes so a persistently-failing tracker doesn't spam.</summary>
+    private readonly RepeatedResetDetector _repeatedReset =
+        new(threshold: 3, window: TimeSpan.FromMinutes(2), cooldown: TimeSpan.FromMinutes(10));
+
     public FirmwareNotificationListener(MonitorConfig config)
     {
         _config = config;
@@ -119,6 +125,17 @@ public sealed class FirmwareNotificationListener : IDisposable
                 {
                     Log.Warn("FirmwareNotify", $"Tracker '{trackerName}' self-heal FAILED: {note.Event} — {note.Detail}. Manual power-cycle likely needed.");
                     SteamVrNotifier.TryNotify(_config, $"Tracker '{trackerName}' needs a power-cycle");
+                }
+
+                // A reset that reports success still means nothing recovered if they keep coming:
+                // a latched-dead extension sensor re-trips the heal every few seconds. Catch that run
+                // and tell the user to power-cycle, since no amount of self-healing will fix it.
+                if (string.Equals(note.Event, "auto_reset", StringComparison.OrdinalIgnoreCase)
+                    && !string.IsNullOrWhiteSpace(note.Mac)
+                    && _repeatedReset.Observe(note.Mac!, DateTime.UtcNow))
+                {
+                    Log.Warn("FirmwareNotify", $"Tracker '{trackerName}' keeps auto-resetting — the self-heal isn't sticking. Power-cycle it.");
+                    SteamVrNotifier.TryNotify(_config, $"Tracker '{trackerName}' keeps resetting — power-cycle it");
                 }
 
                 NotificationReceived?.Invoke(this, note);
