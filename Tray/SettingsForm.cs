@@ -639,7 +639,10 @@ public sealed class SettingsForm : Form
     private void RebuildFreezeTable(bool anyOptedIn, IReadOnlyList<FreezeProcessRow> rows)
     {
         _frozenAppsPanel!.SuspendLayout();
-        _frozenAppsPanel.Controls.Clear();
+        // Dispose, don't just detach: Controls.Clear() leaks the old controls' window handles until
+        // GC, and rebuilding on every process-set change exhausts the 10,000 USER-handle ceiling
+        // (Win32 1158), after which the freeze/thaw buttons stop rendering.
+        ControlDisposal.ClearAndDispose(_frozenAppsPanel);
         _freezeRows.Clear();
 
         if (!anyOptedIn)
