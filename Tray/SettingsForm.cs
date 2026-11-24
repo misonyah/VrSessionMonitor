@@ -601,7 +601,8 @@ public sealed class SettingsForm : Form
         if (signature != _frozenRowSignature)
         {
             _frozenRowSignature = signature;
-            RebuildFreezeTable(anyOptedIn, rows);
+            RebuildFreezeTable(anyOptedIn, rows);   // rebuilt rows are born with correct text
+            return;                                 // so there is nothing to refresh this tick
         }
 
         foreach (var group in rows.GroupBy(r => r.AppName, StringComparer.OrdinalIgnoreCase))
@@ -653,7 +654,7 @@ public sealed class SettingsForm : Form
                 AutoSize = true,
                 Margin = new Padding(3, 6, 3, 3),
             });
-            _frozenAppsPanel.ResumeLayout();
+            _frozenAppsPanel.ResumeLayout(true);
             return;
         }
 
@@ -667,7 +668,7 @@ public sealed class SettingsForm : Form
         });
         if (rows.Count == 0)
         {
-            _frozenAppsPanel.ResumeLayout();
+            _frozenAppsPanel.ResumeLayout(true);
             return;
         }
 
@@ -684,19 +685,44 @@ public sealed class SettingsForm : Form
         var gray = SystemColors.GrayText;
         AddRow(table, null, Cell("App / process", gray), Cell("PID", gray, right: true), Cell("Memory", gray, right: true), Cell("State", gray));
 
+        // Create every cell and button already carrying its text, so one ResumeLayout(true) lays the
+        // whole table out correctly in a single buffered pass. Filling empty controls in a second pass
+        // (the old ApplyFreezeRows path) left the buttons blank when a lookup missed and flashed the
+        // panel as each late .Text= triggered its own relayout. ApplyFreezeRows now only refreshes
+        // these values in place on later ticks, never on the rebuild tick.
         foreach (var group in rows.GroupBy(r => r.AppName, StringComparer.OrdinalIgnoreCase))
         {
             var appName = group.Key;
-            var header = new FreezeTableRow(ActionButton(), Cell("", font: bold), Cell(""), Cell("", font: bold, right: true), Cell("", font: bold));
+            var appRows = group.ToList();
+            var anyFrozen = appRows.Any(r => r.State == FreezeState.Frozen);
+
+            var header = new FreezeTableRow(
+                ActionButton(anyFrozen ? "Thaw all" : "Freeze all"),
+                Cell(appRows.Count == 1 ? appName : $"{appName} ({appRows.Count} processes)", font: bold),
+                Cell(""),
+                Cell(FreezeTableFormat.Memory(appRows.Sum(r => r.MemoryBytes)), font: bold, right: true),
+                Cell(FreezeTableFormat.AppState(appRows), font: bold))
+            { AnyFrozen = anyFrozen };
             header.Action.Click += (_, _) => RunFreezeAction(header.Action,
                 header.AnyFrozen ? () => _owner.ThawApp(appName) : () => _owner.RefreezeApp(appName));
             AddRow(table, header.Action, header.Name, header.Pid, header.Memory, header.State);
             _freezeRows["app:" + appName] = header;
 
-            foreach (var r in group)
+            var labels = FreezeTableFormat.ProcessLabels(appRows);
+            for (var i = 0; i < appRows.Count; i++)
             {
+                var r = appRows[i];
                 var pid = r.ProcessId;
-                var row = new FreezeTableRow(ActionButton(), Cell("", indent: 16), Cell("", right: true), Cell("", right: true), Cell(""));
+                var row = new FreezeTableRow(
+                    ActionButton(r.State == FreezeState.Frozen ? "Thaw" : "Freeze"),
+                    Cell(labels[i], indent: 16),
+                    Cell(pid.ToString(System.Globalization.CultureInfo.InvariantCulture), right: true),
+                    Cell(FreezeTableFormat.Memory(r.MemoryBytes), right: true),
+                    Cell(FreezeTableFormat.State(r.State)))
+                { ProcessState = r.State };
+                row.State.ForeColor = r.State == FreezeState.Frozen ? Color.DarkOrange : SystemColors.ControlText;
+                var tip = string.IsNullOrWhiteSpace(r.WindowTitle) ? $"{r.ProcessName}.exe, no window" : r.WindowTitle;
+                _statusToolTip.SetToolTip(row.Name, tip);
                 row.Action.Click += (_, _) => RunFreezeAction(row.Action,
                     row.ProcessState == FreezeState.Frozen ? () => _owner.ThawProcess(pid) : () => _owner.FreezeProcess(pid));
                 AddRow(table, row.Action, row.Name, row.Pid, row.Memory, row.State);
@@ -705,10 +731,11 @@ public sealed class SettingsForm : Form
         }
 
         _frozenAppsPanel.Controls.Add(table);
-        _frozenAppsPanel.ResumeLayout();
+        _frozenAppsPanel.ResumeLayout(true);
 
-        static Button ActionButton() => new()
+        static Button ActionButton(string text) => new()
         {
+            Text = text,
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
             MinimumSize = new Size(76, 0),
