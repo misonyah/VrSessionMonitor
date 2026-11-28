@@ -1,4 +1,3 @@
-using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 using Valve.VR;
@@ -18,9 +17,6 @@ namespace VrSessionMonitor.Modules.Floor;
 /// </summary>
 public static class FrameFloorMeasure
 {
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
-    private static extern IntPtr LoadLibrary(string lpFileName);
-
     /// <summary>Entered from <c>VrSessionMonitor.exe --floor-measure &lt;mode&gt; &lt;eyeHeight&gt; &lt;dllPath&gt;</c>.
     /// Prints one JSON line and returns 0; the parent reads the JSON Status, not the exit code.</summary>
     public static int RunAsChildProcess(FloorMeasureMode mode, double storedEyeHeight, string openVrApiDllPath)
@@ -41,7 +37,10 @@ public static class FrameFloorMeasure
 
     private static FloorMeasureResult Measure(FloorMeasureMode mode, double storedEyeHeight, string openVrApiDllPath)
     {
-        if (File.Exists(openVrApiDllPath)) LoadLibrary(openVrApiDllPath);
+        // A plain LoadLibrary of the Steam path does NOT satisfy .NET's bare-name P/Invoke resolution
+        // (it threw DllNotFoundException unless openvr_api.dll sat next to the exe); a DllImportResolver
+        // pointed at the absolute path does.
+        OpenVrNativeGate.HookApiResolver(openVrApiDllPath);
 
         var initError = EVRInitError.None;
         OpenVR.Init(ref initError, EVRApplicationType.VRApplication_Background);
