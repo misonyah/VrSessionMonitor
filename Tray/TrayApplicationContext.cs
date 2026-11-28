@@ -43,6 +43,7 @@ public sealed class TrayApplicationContext : ApplicationContext
 #if INCLUDE_OSC
     private VrChatOscListener? _oscListener;
     private Modules.Floor.FrameFloorService? _frameFloor;
+    private Modules.Frame.FramePlayspaceMoverSupervisor? _playspaceMover;
     private readonly AvatarTracker _avatar = new(Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData) + "Low", "VRChat", "VRChat", "OSC"));
     private DateTime _lastAvatarQueryUtc = DateTime.MinValue;
@@ -315,6 +316,13 @@ public sealed class TrayApplicationContext : ApplicationContext
             _sessionAudio.ContextApplied += _micKeeper.OnContextChanged;
         }
 
+        // Interactive playspace mover (opt-in FramePlayspaceMover part): a crash-isolated child the
+        // supervisor starts while SteamVR is up and the active profile wants it, stopping it when the
+        // session ends. No OSC, no audio dependency — gated purely on SteamVR running + the part.
+        if (HeadsetProfiles.Effective(_config).Any(h => h.Part(HeadsetPartNames.FramePlayspaceMover)))
+            _playspaceMover = new Modules.Frame.FramePlayspaceMoverSupervisor(
+                activeProfile, new Modules.Frame.ChildProcessMover(_config));
+
         // Battery levels can only be read WHILE a session runs; once SteamVR stops the devices are
         // gone. Sample through the session, report at the end.
         _batteryReminder = new Modules.Battery.BatteryReminderService(_config);
@@ -474,6 +482,7 @@ public sealed class TrayApplicationContext : ApplicationContext
         // SeedAfkIfUnknownAsync read the current one.
         _steamVr.FullyRunningChanged += running => { _steamVrFullyRunning = running; _afkKnown = false; };
         _steamVr.FullyRunningChanged += running => _batteryReminder.HandleSteamVrRunningChanged(running);
+        _steamVr.FullyRunningChanged += running => _playspaceMover?.OnSteamVrRunningChanged(running);
 
         _headset.Start();
         _frameLink.Start();
@@ -887,6 +896,7 @@ public sealed class TrayApplicationContext : ApplicationContext
         _headset.Dispose();
         _trackers.Dispose();
         _steamVr.Dispose();
+        _playspaceMover?.Dispose();
         _vrChat.Dispose();
         _faceTracking.Dispose();
         _eyeTracking.Dispose();

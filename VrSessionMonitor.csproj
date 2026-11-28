@@ -82,6 +82,15 @@
     <None Remove="tests/**/*" />
   </ItemGroup>
 
+  <!-- The playspace-mover child registers this SteamVR Input action manifest + default binding so
+       the Frame back buttons drive the move; ship them next to the exe at PlayspaceMoverActions/. -->
+  <ItemGroup>
+    <None Update="Modules\Frame\PlayspaceMoverActions\*.json">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <Link>PlayspaceMoverActions\%(Filename)%(Extension)</Link>
+    </None>
+  </ItemGroup>
+
   <!-- The test project calls a few internal members (SessionOrchestrator.BuildStateMachine, the
        managers' TickForTestAsync). internal is invisible across assemblies without this — the SDK
        turns this item into the InternalsVisibleTo assembly attribute. -->

@@ -31,6 +31,11 @@ public static class HeadsetPartNames
     /// button (controller-on-floor probe, or stand-and-press), replacing the standalone daemon.
     /// Opt-in, seeded on only for the Frame profile. Takes effect on VRSM restart.</summary>
     public const string FrameFloor = "FrameFloor";
+    /// <summary>Steam Frame interactive playspace mover: while this headset is active, a crash-isolated
+    /// child lets you hold both triggers (grips, or the back buttons bound to "Playspace Move") and
+    /// drag the playspace in 3 axes, committing to hold. Runs at overlay-global input priority so it
+    /// works over the dashboard. Opt-in, seeded on only for the Frame profile.</summary>
+    public const string FramePlayspaceMover = "FramePlayspaceMover";
     /// <summary>Opt-in: while this headset is active, periodically re-assert its VR recording device's
     /// endpoint mute to off. For endpoints (like the Frame's Steam Streaming Microphone) that come up
     /// muted and spuriously re-mute themselves. Seeded on only for the Frame; it means that one device
@@ -155,7 +160,7 @@ public static class HeadsetProfiles
         {
             [HeadsetPartNames.HotspotKeeper] = true, [HeadsetPartNames.LinkStatus] = true,
             [HeadsetPartNames.RemoteFaceTracking] = true, [HeadsetPartNames.FrameFloor] = true,
-            [HeadsetPartNames.KeepHeadsetMicUnmuted] = true,
+            [HeadsetPartNames.FramePlayspaceMover] = true, [HeadsetPartNames.KeepHeadsetMicUnmuted] = true,
         },
         HeadsetCommands = new() { new HeadsetCommand { Name = "Babble eye+mouth (VFT)", Command = BabbleBothTrackingCommand } },
     };

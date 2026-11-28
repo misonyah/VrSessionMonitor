@@ -65,6 +65,19 @@ static class Program
             return;
         }
 
+        // Playspace-mover child mode: a resident OpenVR loop that drags the Steam Frame playspace on
+        // both-trigger hold. Out-of-process for the same reason as --floor-measure (the OpenVR loop
+        // must not take the tray down), and like it, runs BEFORE the single-instance mutex — it is a
+        // helper the tray supervises, not a second tray. Args: <openVrApiDllPath> <speed> <intervalMs>.
+        if (args.Length > 0 && args[0] == "--playspace-mover")
+        {
+            var dll = args.Length > 1 ? args[1] : "";
+            var speed = args.Length > 2 && double.TryParse(args[2], System.Globalization.CultureInfo.InvariantCulture, out var s) ? s : 3.0;
+            var interval = args.Length > 3 && int.TryParse(args[3], System.Globalization.CultureInfo.InvariantCulture, out var iv) ? iv : 40;
+            Environment.Exit(Modules.Frame.FramePlayspaceMover.RunAsChildProcess(dll, speed, interval));
+            return;
+        }
+
         using var singleInstanceMutex = new Mutex(initiallyOwned: true, SingleInstanceMutexName, out var createdNew);
         if (!createdNew)
         {

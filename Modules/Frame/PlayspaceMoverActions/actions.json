@@ -1,0 +1,18 @@
+{
+  "default_bindings": [
+    { "controller_type": "frame_controller", "binding_url": "bindings_frame_controller.json" }
+  ],
+  "actions": [
+    { "name": "/actions/move/in/Move", "type": "boolean", "requirement": "optional" }
+  ],
+  "action_sets": [
+    { "name": "/actions/move", "usage": "leftright" }
+  ],
+  "localization": [
+    {
+      "language_tag": "en_US",
+      "/actions/move": "Playspace Move",
+      "/actions/move/in/Move": "Hold to move the playspace"
+    }
+  ]
+}

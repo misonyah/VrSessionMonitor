@@ -800,6 +800,22 @@ public sealed class FrameFloorConfig
     public bool ChatboxFeedback { get; set; } = true;
 }
 
+/// <summary>
+/// The Steam Frame interactive playspace mover (the FramePlayspaceMover part). While that part is on
+/// and SteamVR is up, a crash-isolated child lets you hold both triggers and drag the playspace.
+/// Tunables only — no device ids; all defaults are safe and headset-agnostic.
+/// </summary>
+public sealed class FramePlayspaceMoverConfig
+{
+    /// <summary>Hand-movement → playspace-movement gain. 1 = the playspace tracks your hands 1:1;
+    /// higher pulls you further per hand sweep. Kept modest so a stranger's first grab isn't violent.</summary>
+    public double DragSpeed { get; set; } = 3.0;
+
+    /// <summary>Input/commit poll interval in milliseconds. 40 ms (~25 Hz) is smooth without hammering
+    /// the chaperone commit.</summary>
+    public int PollIntervalMs { get; set; } = 40;
+}
+
 public sealed class AudioConfig
 {
     /// <summary>Off by default: this changes a system-wide setting, which should be deliberate.</summary>
@@ -982,6 +998,7 @@ public sealed class MonitorConfig
     public AudioConfig Audio { get; set; } = new();
 
     public FrameFloorConfig FrameFloor { get; set; } = new();
+    public FramePlayspaceMoverConfig FramePlayspaceMover { get; set; } = new();
     public MemoryPressureConfig MemoryPressure { get; set; } = new();
     public BatteryReminderConfig BatteryReminder { get; set; } = new();
     public NetworkConfig Network { get; set; } = new();
