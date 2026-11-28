@@ -94,6 +94,11 @@ public sealed class SettingsForm : Form
     private readonly ScrollWheelValueGuard _wheelGuard = new();
     private FlowLayoutPanel? _bluetoothStatusPanel;
     private BufferedFlowLayoutPanel? _frozenAppsPanel;
+    // Cached once and reused across every freeze-table rebuild. A Font assigned to a Label is not
+    // disposed when the Label is (WinForms only disposes fonts it created internally), so creating a
+    // fresh bold Font per rebuild leaked one GDI handle each time until GC - the same leak shape as
+    // the USER-handle bug the row disposal fixed. Disposed in Dispose(bool).
+    private Font? _freezeBoldFont;
     private string _frozenRowSignature = "";
     private int _freezeRefreshRunning;
     private int _warningsRefreshRunning;
@@ -637,6 +642,16 @@ public sealed class SettingsForm : Form
         static void SetText(Control c, string text) { if (c.Text != text) c.Text = text; }
     }
 
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            _freezeBoldFont?.Dispose();
+            _freezeBoldFont = null;
+        }
+        base.Dispose(disposing);
+    }
+
     private void RebuildFreezeTable(bool anyOptedIn, IReadOnlyList<FreezeProcessRow> rows)
     {
         _frozenAppsPanel!.SuspendLayout();
@@ -681,7 +696,12 @@ public sealed class SettingsForm : Form
         };
         for (var c = 0; c < 5; c++) table.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
 
-        var bold = new Font(Font, FontStyle.Bold);
+        if (_freezeBoldFont is null || _freezeBoldFont.FontFamily != Font.FontFamily || _freezeBoldFont.Size != Font.Size)
+        {
+            _freezeBoldFont?.Dispose();
+            _freezeBoldFont = new Font(Font, FontStyle.Bold);
+        }
+        var bold = _freezeBoldFont;
         var gray = SystemColors.GrayText;
         AddRow(table, null, Cell("App / process", gray), Cell("PID", gray, right: true), Cell("Memory", gray, right: true), Cell("State", gray));
 
