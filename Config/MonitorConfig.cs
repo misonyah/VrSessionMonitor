@@ -825,8 +825,11 @@ public sealed class FramePlayspaceMoverConfig
     /// avatar locally and frees the thumbstick for the mover). Add your avatar's own params here, e.g. a
     /// synced floor-collider disable like <c>FloorCollider/Disabled$&lt;hash&gt;</c> so your tail stops
     /// clipping the floor while flying — those names are avatar-specific, so they live here, not in the
-    /// default. Named without the <c>/avatar/parameters/</c> prefix, which the sender adds.</summary>
-    public List<string> LockModeParams { get; set; } = new() { "Go/Stationary" };
+    /// default. Named without the <c>/avatar/parameters/</c> prefix, which the sender adds. Defaults to
+    /// just <c>Go/Stationary</c> when left empty (applied at use, see ChildProcessMover). The default is
+    /// deliberately an EMPTY list, not <c>{ "Go/Stationary" }</c>: the configuration binder APPENDS bound
+    /// items to a pre-populated list rather than replacing it, which duplicated the entry every load.</summary>
+    public List<string> LockModeParams { get; set; } = new();
 
     /// <summary>UDP port VRChat listens on for OSC input. 9000 is VRChat's default.</summary>
     public int OscPort { get; set; } = 9000;

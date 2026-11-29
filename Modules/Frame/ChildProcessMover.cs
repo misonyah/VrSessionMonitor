@@ -36,7 +36,11 @@ public sealed class ChildProcessMover : IMoverProcess
             var speed = _config.FramePlayspaceMover.DragSpeed.ToString(CultureInfo.InvariantCulture);
             var interval = _config.FramePlayspaceMover.PollIntervalMs.ToString(CultureInfo.InvariantCulture);
             var smoothing = _config.FramePlayspaceMover.DragSmoothing.ToString(CultureInfo.InvariantCulture);
-            var lockParam = string.Join(",", _config.FramePlayspaceMover.LockModeParams ?? new());
+            // Dedupe (the config binder can leave duplicates) and fall back to Go/Stationary when empty.
+            var names = (_config.FramePlayspaceMover.LockModeParams ?? new())
+                .Where(p => !string.IsNullOrWhiteSpace(p)).Select(p => p.Trim()).Distinct().ToList();
+            if (names.Count == 0) names.Add("Go/Stationary");
+            var lockParam = string.Join(",", names);
             var oscPort = _config.FramePlayspaceMover.OscPort.ToString(CultureInfo.InvariantCulture);
             var floorY = _config.FramePlayspaceMover.ResetFloorY.ToString(CultureInfo.InvariantCulture);
             var notify = _config.FramePlayspaceMover.Notifications ? "1" : "0";
