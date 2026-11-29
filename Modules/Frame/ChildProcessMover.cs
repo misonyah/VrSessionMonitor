@@ -44,12 +44,16 @@ public sealed class ChildProcessMover : IMoverProcess
             var oscPort = _config.FramePlayspaceMover.OscPort.ToString(CultureInfo.InvariantCulture);
             var floorY = _config.FramePlayspaceMover.ResetFloorY.ToString(CultureInfo.InvariantCulture);
             var notify = _config.FramePlayspaceMover.Notifications ? "1" : "0";
+            var ghostOn = _config.FramePlayspaceMover.GhostEnabled ? "1" : "0";
+            var ghostParam = string.IsNullOrWhiteSpace(_config.FramePlayspaceMover.GhostParam)
+                ? "Ghost" : _config.FramePlayspaceMover.GhostParam.Trim();
+            var ghostRamp = _config.FramePlayspaceMover.GhostRampSeconds.ToString(CultureInfo.InvariantCulture);
             var proc = new Process
             {
                 StartInfo = new ProcessStartInfo
                 {
                     FileName = exe,
-                    Arguments = $"--playspace-mover \"{_config.Paths.OpenVrApiDllPath}\" {speed} {interval} {smoothing} \"{lockParam}\" {oscPort} {floorY} {notify}",
+                    Arguments = $"--playspace-mover \"{_config.Paths.OpenVrApiDllPath}\" {speed} {interval} {smoothing} \"{lockParam}\" {oscPort} {floorY} {notify} {ghostOn} \"{ghostParam}\" {ghostRamp}",
                     RedirectStandardError = true,
                     UseShellExecute = false,
                     CreateNoWindow = true,

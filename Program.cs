@@ -79,7 +79,10 @@ static class Program
             var oscPort = args.Length > 6 && int.TryParse(args[6], System.Globalization.CultureInfo.InvariantCulture, out var op) ? op : 9000;
             var floorY = args.Length > 7 && double.TryParse(args[7], System.Globalization.CultureInfo.InvariantCulture, out var fy) ? fy : -1.65;
             var notify = args.Length <= 8 || args[8] != "0";   // default on; "0" disables
-            Environment.Exit(Modules.Frame.FramePlayspaceMover.RunAsChildProcess(dll, speed, interval, smoothing, lockParam, oscPort, floorY, notify));
+            var ghostOn = args.Length > 9 && args[9] == "1";   // default off; "1" enables
+            var ghostParam = args.Length > 10 ? args[10] : "Ghost";
+            var ghostRamp = args.Length > 11 && double.TryParse(args[11], System.Globalization.CultureInfo.InvariantCulture, out var gr) ? gr : 0.25;
+            Environment.Exit(Modules.Frame.FramePlayspaceMover.RunAsChildProcess(dll, speed, interval, smoothing, lockParam, oscPort, floorY, notify, ghostOn, ghostParam, ghostRamp));
             return;
         }
 

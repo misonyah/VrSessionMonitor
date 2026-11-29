@@ -842,6 +842,22 @@ public sealed class FramePlayspaceMoverConfig
     /// <summary>Show a SteamVR notification toast when lock mode switches / resets. Needs a notification
     /// overlay (XSOverlay / OVR Toolkit) running to render; harmless no-op otherwise.</summary>
     public bool Notifications { get; set; } = true;
+
+    /// <summary>"Ghost shader" effect: while flying (lock-mode stick locomotion that slides the
+    /// playspace through world geometry), ramp an avatar OSC float 0→1 so a Poiyomi fade/dissolve can
+    /// make the avatar go transparent as you pass through walls, then ramp back to 0 when you stop.
+    /// Off by default — it only does anything with a matching avatar parameter set up. The avatar side
+    /// (a synced float driving <c>_Alpha</c>/<c>_DissolveAlpha</c> via a Direct BlendTree) is separate;
+    /// this just drives the parameter.</summary>
+    public bool GhostEnabled { get; set; } = false;
+
+    /// <summary>Avatar OSC float parameter (bare name, no <c>/avatar/parameters/</c> prefix) ramped
+    /// 0..1 while flying. Make it synced so other players see you fade. Default matches the avatar-side
+    /// design.</summary>
+    public string GhostParam { get; set; } = "Ghost";
+
+    /// <summary>Seconds for the ghost float to fade fully in (0→1) or out (1→0). 0 snaps instantly.</summary>
+    public double GhostRampSeconds { get; set; } = 0.25;
 }
 
 public sealed class AudioConfig

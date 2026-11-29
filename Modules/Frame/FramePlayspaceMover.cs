@@ -25,13 +25,15 @@ public static class FramePlayspaceMover
         Console.Error.WriteLine($"{DateTime.Now:yyyy-MM-dd HH:mm:ss} [FrameMover] {s}");
 
     /// <summary>Entered from <c>VrSessionMonitor.exe --playspace-mover &lt;dllPath&gt; &lt;speed&gt; &lt;intervalMs&gt;
-    /// &lt;smoothing&gt; &lt;lockParam&gt; &lt;oscPort&gt;</c>. Loops until the process is killed; returns only on an
-    /// unrecoverable setup error.</summary>
+    /// &lt;smoothing&gt; &lt;lockParam&gt; &lt;oscPort&gt; &lt;floorY&gt; &lt;notify&gt; &lt;ghostEnabled&gt; &lt;ghostParam&gt;
+    /// &lt;ghostRampSeconds&gt;</c>. Loops until the process is killed; returns only on an unrecoverable
+    /// setup error.</summary>
     [DllImport("winmm.dll", EntryPoint = "timeBeginPeriod")]
     private static extern uint TimeBeginPeriod(uint ms);
 
     public static int RunAsChildProcess(string openVrApiDllPath, double speed, int intervalMs, double smoothing,
-        string lockParam, int oscPort, double floorY, bool notify)
+        string lockParam, int oscPort, double floorY, bool notify,
+        bool ghostEnabled, string ghostParam, double ghostRampSeconds)
     {
         OpenVrNativeGate.HookApiResolver(openVrApiDllPath);
         // Raise the Windows timer resolution to 1 ms: the default ~15.6 ms quantum makes Thread.Sleep
@@ -42,7 +44,7 @@ public static class FramePlayspaceMover
         while (true)
         {
             if (!Connect()) { Thread.Sleep(5000); continue; }
-            try { RunLoop((float)speed, ms, (float)smoothing, lockParam, oscPort, floorY, notify); }
+            try { RunLoop((float)speed, ms, (float)smoothing, lockParam, oscPort, floorY, notify, ghostEnabled, ghostParam, ghostRampSeconds); }
             catch (Exception ex) { Log($"loop ended: {ex.Message}"); }
             finally { try { OpenVR.Shutdown(); } catch { /* best effort */ } }
             Thread.Sleep(3000);   // SteamVR likely stopped/restarting; reconnect
@@ -59,7 +61,7 @@ public static class FramePlayspaceMover
     }
 
     private static void RunLoop(float speed, int intervalMs, float smoothing, string lockParam, int oscPort,
-        double floorY, bool notify)
+        double floorY, bool notify, bool ghostEnabled, string ghostParam, double ghostRampSeconds)
     {
         var sys = OpenVR.System;
         var cs = OpenVR.ChaperoneSetup;
@@ -273,9 +275,20 @@ public static class FramePlayspaceMover
         var prevNow = 0.0;
         float swx = 0, swy = 0, stx = 0, sty = 0;   // eased stick values
 
+        // "Ghost" fade: while flying (lock-mode stick locomotion that slides the playspace through
+        // world geometry) ramp an avatar OSC float 0→1 so a Poiyomi fade/dissolve goes transparent as
+        // you pass through walls; ramp back to 0 when you stop. The avatar can't sense world geometry
+        // itself (VRC Contacts only fire against other avatars), so the mover — which knows the fly
+        // state — drives it. Sent only when the quantised value changes, so a still avatar is silent.
+        var ghost = ghostEnabled && !string.IsNullOrWhiteSpace(ghostParam) ? new GhostRamp(ghostRampSeconds) : null;
+        var ghostAddr = "/avatar/parameters/" + (ghostParam ?? "").Trim();
+        float lastGhostSent = -1f;
+
         Log($"running: hold both to drag; hold both still ~1s = lock mode, ~3s = reset; " +
-            $"in lock mode the sticks walk/turn (poll {intervalMs} ms, smoothing {smoothing:F2}, " +
-            $"lockParams '{string.Join(",", paramNames)}', oscPort {oscPort}, floorY {floorY}, notify {notify}).");
+            $"in lock mode the sticks walk/turn, right-stick vertical needs the right bumper " +
+            $"(poll {intervalMs} ms, smoothing {smoothing:F2}, lockParams '{string.Join(",", paramNames)}', " +
+            $"oscPort {oscPort}, floorY {floorY}, notify {notify}, " +
+            $"ghost {(ghost is not null ? $"'{ghostParam}' ramp {ghostRampSeconds:F2}s" : "off")}).");
 
         // Startup auto-heal: if a crashed/killed previous instance left the playspace offset so the head
         // sits underground or absurdly high (standing height outside a plausible 0–3 m), snap to a clean
@@ -354,6 +367,7 @@ public static class FramePlayspaceMover
             }
 
             // Stick locomotion, only while anchored (otherwise the sticks belong to VRChat).
+            var flyingThisTick = false;   // set when the sticks actually translate the playspace this tick
             if (lockMode && dt > 0)
             {
                 Stick(walkAction, out var wx, out var wy);
@@ -388,12 +402,30 @@ public static class FramePlayspaceMover
 
                     var sm = WorkingStanding();
                     var dts = stickMove * (float)dt;
+                    // Right-stick vertical (rise/sink) is GATED by the right bumper, so a bare right
+                    // stick only turns; hold the right bumper to lift/drop the playspace.
+                    var rise = rightHeld ? sty * stickRise * (float)dt : 0f;
                     // Negated vs the grab-drag convention so pushing forward WALKS you forward.
                     sm.m3 -= (rX * swx + foX * swy) * dts;
-                    sm.m7 -= foY * swy * dts + sty * stickRise * (float)dt;           // view-vertical + right stick up
+                    sm.m7 -= foY * swy * dts + rise;                                   // view-vertical + right-bumper rise
                     sm.m11 -= (rZ * swx + foZ * swy) * dts;
                     ApplyYawAboutPivot(ref sm, stx * stickTurn * (float)dt, hpx, hpz); // right stick X = turn
                     CommitPoseOnly(sm);
+                    // "Flying" for the ghost fade = actual translation through the world (strafe/forward
+                    // or a gated vertical move); a pure in-place turn (stx only) is not.
+                    flyingThisTick = swx != 0 || swy != 0 || rise != 0;
+                }
+            }
+
+            // Drive the ghost fade every tick (so it ramps DOWN even after lock mode exits), sending
+            // OSC only when the quantised value moves — and always nailing the exact 0 and 1 ends.
+            if (ghost is not null && dt > 0)
+            {
+                var g = ghost.Step(flyingThisTick, dt);
+                if (MathF.Abs(g - lastGhostSent) >= 0.01f || (g == 0f && lastGhostSent != 0f) || (g == 1f && lastGhostSent != 1f))
+                {
+                    SendFloat(oscPort, ghostAddr, g);
+                    lastGhostSent = g;
                 }
             }
         }
@@ -494,6 +526,39 @@ public static class FramePlayspaceMover
             udp.Send(packet, packet.Length, "127.0.0.1", oscPort);
         }
         catch (Exception ex) { Log($"OSC {address}={value} failed: {ex.Message}"); }
+    }
+
+    /// <summary>Sends VRChat an OSC input message setting a float avatar parameter (the ghost fade),
+    /// hand-encoded so the child needs no OSC dependency. Best-effort: a send failure is swallowed.</summary>
+    private static void SendFloat(int oscPort, string address, float value)
+    {
+        try
+        {
+            var packet = BuildOscFloat(address, value);
+            using var udp = new System.Net.Sockets.UdpClient();
+            udp.Send(packet, packet.Length, "127.0.0.1", oscPort);
+        }
+        catch (Exception ex) { Log($"OSC {address}={value} failed: {ex.Message}"); }
+    }
+
+    /// <summary>Encodes a minimal OSC message with a single float argument: the address padded with
+    /// NULs to a 4-byte boundary, the type tag "," + 'f' padded likewise, then the 4-byte big-endian
+    /// (OSC is big-endian) IEEE-754 value.</summary>
+    private static byte[] BuildOscFloat(string address, float value)
+    {
+        static int Pad4(int n) => (n + 4) & ~3;   // next multiple of 4, always leaving >=1 NUL
+
+        var addr = System.Text.Encoding.ASCII.GetBytes(address);
+        var tag = System.Text.Encoding.ASCII.GetBytes(",f");
+        var buf = new byte[Pad4(addr.Length) + Pad4(tag.Length) + 4];
+
+        Array.Copy(addr, 0, buf, 0, addr.Length);
+        Array.Copy(tag, 0, buf, Pad4(addr.Length), tag.Length);
+
+        var bytes = BitConverter.GetBytes(value);
+        if (BitConverter.IsLittleEndian) Array.Reverse(bytes);
+        Array.Copy(bytes, 0, buf, Pad4(addr.Length) + Pad4(tag.Length), 4);
+        return buf;
     }
 
     /// <summary>Encodes a minimal OSC message with a single boolean argument: the address padded with
