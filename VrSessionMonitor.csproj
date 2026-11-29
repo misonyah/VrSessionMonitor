@@ -36,6 +36,14 @@
          turning OSC off turns Home Assistant off with it. -->
     <IncludeOsc Condition="'$(IncludeOsc)'==''">true</IncludeOsc>
     <IncludeHomeAssistant Condition="'$(IncludeOsc)'!='true'">false</IncludeHomeAssistant>
+
+    <!-- Gates the proc-thaw MCP server (the exe's "mcp" argument mode) and its one extra NuGet
+         dependency (ModelContextProtocol). The server lets coding agents resume a process this
+         app's session-suspend froze (e.g. a Unity editor with every thread suspended). The core
+         suspend logic it reuses (Modules/Suspend) is always compiled; only the MCP transport is
+         gated. Override with `dotnet build -p:IncludeProcThawMcp=false` to compile it out.
+         See docs/superpowers/VrSessionMonitor/specs/2026-11-18-proc-thaw-mcp-design.md. -->
+    <IncludeProcThawMcp Condition="'$(IncludeProcThawMcp)'==''">true</IncludeProcThawMcp>
   </PropertyGroup>
 
   <PropertyGroup Condition="'$(IncludeOsc)'=='true'">
@@ -44,6 +52,10 @@
 
   <PropertyGroup Condition="'$(IncludeHomeAssistant)'=='true'">
     <DefineConstants>$(DefineConstants);INCLUDE_HOME_ASSISTANT</DefineConstants>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(IncludeProcThawMcp)'=='true'">
+    <DefineConstants>$(DefineConstants);INCLUDE_PROC_THAW_MCP</DefineConstants>
   </PropertyGroup>
 
   <!-- UseWPF changes the SDK's default implicit-usings set (its template doesn't include
@@ -72,6 +84,14 @@
   <ItemGroup>
     <PackageReference Include="VRChat.OSCQuery" Version="0.0.7" Condition="'$(IncludeOsc)'=='true'" />
     <PackageReference Include="LucHeart.CoreOSC" Version="1.6.0" Condition="'$(IncludeOsc)'=='true'" />
+  </ItemGroup>
+
+  <!-- Proc-thaw MCP server deps. ModelContextProtocol pulls in the hosting/DI abstractions it
+       needs; Microsoft.Extensions.Hosting supplies Host.CreateApplicationBuilder and the console
+       logger the stdio host uses (pinned to stderr so stdout stays the JSON-RPC stream). -->
+  <ItemGroup Condition="'$(IncludeProcThawMcp)'=='true'">
+    <PackageReference Include="ModelContextProtocol" Version="2.4.0" />
+    <PackageReference Include="Microsoft.Extensions.Hosting" Version="10.0.10" />
   </ItemGroup>
 
   <!-- The test project lives under tests/ inside this project dir (this dir is its own git
