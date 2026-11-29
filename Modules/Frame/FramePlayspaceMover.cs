@@ -25,10 +25,10 @@ public static class FramePlayspaceMover
         Console.Error.WriteLine($"{DateTime.Now:yyyy-MM-dd HH:mm:ss} [FrameMover] {s}");
 
     /// <summary>Entered from <c>VrSessionMonitor.exe --playspace-mover &lt;dllPath&gt; &lt;speed&gt; &lt;intervalMs&gt;
-    /// &lt;smoothing&gt; &lt;lockEmote&gt; &lt;oscPort&gt;</c>. Loops until the process is killed; returns only on an
+    /// &lt;smoothing&gt; &lt;lockParam&gt; &lt;oscPort&gt;</c>. Loops until the process is killed; returns only on an
     /// unrecoverable setup error.</summary>
     public static int RunAsChildProcess(string openVrApiDllPath, double speed, int intervalMs, double smoothing,
-        int lockEmote, int oscPort)
+        string lockParam, int oscPort)
     {
         OpenVrNativeGate.HookApiResolver(openVrApiDllPath);
         var ms = Math.Clamp(intervalMs, 10, 250);
@@ -36,7 +36,7 @@ public static class FramePlayspaceMover
         while (true)
         {
             if (!Connect()) { Thread.Sleep(5000); continue; }
-            try { RunLoop((float)speed, ms, (float)smoothing, lockEmote, oscPort); }
+            try { RunLoop((float)speed, ms, (float)smoothing, lockParam, oscPort); }
             catch (Exception ex) { Log($"loop ended: {ex.Message}"); }
             finally { try { OpenVR.Shutdown(); } catch { /* best effort */ } }
             Thread.Sleep(3000);   // SteamVR likely stopped/restarting; reconnect
@@ -52,7 +52,7 @@ public static class FramePlayspaceMover
         return false;
     }
 
-    private static void RunLoop(float speed, int intervalMs, float smoothing, int lockEmote, int oscPort)
+    private static void RunLoop(float speed, int intervalMs, float smoothing, string lockParam, int oscPort)
     {
         var sys = OpenVR.System;
         var cs = OpenVR.ChaperoneSetup;
@@ -170,13 +170,14 @@ public static class FramePlayspaceMover
         var home = WorkingStanding();
         var lockMode = false;    // armed by the 1 s hold; makes a drag send the GGL freeze over OSC
         var frozen = false;      // whether we have an outstanding OSC freeze to clear
-        var oscOk = lockEmote != 0;
+        var oscParam = string.IsNullOrWhiteSpace(lockParam) ? "" : "/avatar/parameters/" + lockParam.Trim();
+        var oscOk = oscParam.Length > 0;
 
-        void Freeze()   { if (oscOk && !frozen) { SendVrcEmote(oscPort, lockEmote); frozen = true; } }
-        void Unfreeze() { if (frozen) { SendVrcEmote(oscPort, 0); frozen = false; } }
+        void Freeze()   { if (oscOk && !frozen) { SendBool(oscPort, oscParam, true); frozen = true; } }
+        void Unfreeze() { if (oscOk && frozen) { SendBool(oscPort, oscParam, false); frozen = false; } }
 
         Log($"running: hold both to drag; hold both still ~1s = lock mode, ~3s = reset " +
-            $"(poll {intervalMs} ms, smoothing {smoothing:F2}, lockEmote {lockEmote}, oscPort {oscPort}).");
+            $"(poll {intervalMs} ms, smoothing {smoothing:F2}, lockParam '{lockParam}', oscPort {oscPort}).");
 
         while (true)
         {
@@ -229,37 +230,36 @@ public static class FramePlayspaceMover
         }
     }
 
-    /// <summary>Sends VRChat an OSC input message setting the <c>VRCEmote</c> avatar parameter, which
-    /// GoGo Loco reads to drive its poses/freeze. VRChat listens for OSC input on UDP 127.0.0.1:9000 by
-    /// default; the int message is hand-encoded so the child needs no OSC dependency. Best-effort: a
-    /// send failure (VRChat not running, OSC off) is swallowed — the drag still works, it just won't
-    /// freeze the avatar.</summary>
-    private static void SendVrcEmote(int oscPort, int value)
+    /// <summary>Sends VRChat an OSC input message setting a bool avatar parameter — GoGo Loco's
+    /// <c>Go/Stationary</c> by default, which anchors the avatar in world space so it does not snap to
+    /// a wall for other players while you drag the playspace through it. VRChat listens for OSC input on
+    /// UDP 127.0.0.1:9000 by default; the message is hand-encoded so the child needs no OSC dependency.
+    /// Best-effort: a send failure (VRChat not running, OSC off, avatar without the param) is swallowed —
+    /// the drag still works, it just won't anchor the avatar.</summary>
+    private static void SendBool(int oscPort, string address, bool value)
     {
         try
         {
-            var packet = BuildOscInt("/avatar/parameters/VRCEmote", value);
+            var packet = BuildOscBool(address, value);
             using var udp = new System.Net.Sockets.UdpClient();
             udp.Send(packet, packet.Length, "127.0.0.1", oscPort);
         }
-        catch (Exception ex) { Log($"OSC VRCEmote={value} failed: {ex.Message}"); }
+        catch (Exception ex) { Log($"OSC {address}={value} failed: {ex.Message}"); }
     }
 
-    /// <summary>Encodes a minimal OSC message with a single int32 argument: the address padded with
-    /// NULs to a 4-byte boundary, the type tag ",i" padded likewise, then the value big-endian.</summary>
-    private static byte[] BuildOscInt(string address, int value)
+    /// <summary>Encodes a minimal OSC message with a single boolean argument: the address padded with
+    /// NULs to a 4-byte boundary, then the type tag "," + 'T' (true) or 'F' (false) padded likewise. An
+    /// OSC bool carries no argument data — the type tag itself is the value.</summary>
+    private static byte[] BuildOscBool(string address, bool value)
     {
         static int Pad4(int n) => (n + 4) & ~3;   // next multiple of 4, always leaving >=1 NUL
 
         var addr = System.Text.Encoding.ASCII.GetBytes(address);
-        var tag = System.Text.Encoding.ASCII.GetBytes(",i");
-        var buf = new byte[Pad4(addr.Length) + Pad4(tag.Length) + 4];
+        var tag = System.Text.Encoding.ASCII.GetBytes(value ? ",T" : ",F");
+        var buf = new byte[Pad4(addr.Length) + Pad4(tag.Length)];
 
-        var o = 0;
-        Array.Copy(addr, 0, buf, o, addr.Length); o = Pad4(addr.Length);
-        Array.Copy(tag, 0, buf, o, tag.Length); o += Pad4(tag.Length);
-        buf[o] = (byte)(value >> 24); buf[o + 1] = (byte)(value >> 16);
-        buf[o + 2] = (byte)(value >> 8); buf[o + 3] = (byte)value;
+        Array.Copy(addr, 0, buf, 0, addr.Length);
+        Array.Copy(tag, 0, buf, Pad4(addr.Length), tag.Length);
         return buf;
     }
 }

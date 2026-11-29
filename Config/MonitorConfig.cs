@@ -820,11 +820,12 @@ public sealed class FramePlayspaceMoverConfig
     /// the chaperone commit.</summary>
     public int PollIntervalMs { get; set; } = 40;
 
-    /// <summary>The VRCEmote value sent over OSC when lock mode drags, to drive GoGo Loco's freeze/
-    /// anchor so the avatar doesn't wall-freeze for other players. 0 = disabled (lock mode still
-    /// toggles but sends nothing), because the right value is specific to the user's GoGo Loco install
-    /// and avatar — set it to that emote's number. Headset-agnostic and off by default.</summary>
-    public int LockModeVrcEmote { get; set; }
+    /// <summary>The bool avatar parameter toggled over OSC while lock mode drags, to anchor the avatar
+    /// so it doesn't wall-freeze for other players (sent true on grab, false on release/reset). Default
+    /// is GoGo Loco's <c>Go/Stationary</c>, a standard GoGo Loco parameter name — not machine-specific.
+    /// Blank disables the OSC send (lock mode still toggles but anchors nothing). Named without the
+    /// <c>/avatar/parameters/</c> prefix, which the sender adds.</summary>
+    public string LockModeParam { get; set; } = "Go/Stationary";
 
     /// <summary>UDP port VRChat listens on for OSC input. 9000 is VRChat's default.</summary>
     public int OscPort { get; set; } = 9000;

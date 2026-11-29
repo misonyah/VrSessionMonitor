@@ -75,9 +75,9 @@ static class Program
             var speed = args.Length > 2 && double.TryParse(args[2], System.Globalization.CultureInfo.InvariantCulture, out var s) ? s : 3.0;
             var interval = args.Length > 3 && int.TryParse(args[3], System.Globalization.CultureInfo.InvariantCulture, out var iv) ? iv : 40;
             var smoothing = args.Length > 4 && double.TryParse(args[4], System.Globalization.CultureInfo.InvariantCulture, out var sm) ? sm : 0.35;
-            var lockEmote = args.Length > 5 && int.TryParse(args[5], System.Globalization.CultureInfo.InvariantCulture, out var le) ? le : 0;
+            var lockParam = args.Length > 5 ? args[5] : "";
             var oscPort = args.Length > 6 && int.TryParse(args[6], System.Globalization.CultureInfo.InvariantCulture, out var op) ? op : 9000;
-            Environment.Exit(Modules.Frame.FramePlayspaceMover.RunAsChildProcess(dll, speed, interval, smoothing, lockEmote, oscPort));
+            Environment.Exit(Modules.Frame.FramePlayspaceMover.RunAsChildProcess(dll, speed, interval, smoothing, lockParam, oscPort));
             return;
         }
 
