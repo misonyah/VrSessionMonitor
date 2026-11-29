@@ -173,8 +173,8 @@ public static class FramePlayspaceMover
         var oscParam = string.IsNullOrWhiteSpace(lockParam) ? "" : "/avatar/parameters/" + lockParam.Trim();
         var oscOk = oscParam.Length > 0;
 
-        void Freeze()   { if (oscOk && !frozen) { SendBool(oscPort, oscParam, true); frozen = true; } }
-        void Unfreeze() { if (oscOk && frozen) { SendBool(oscPort, oscParam, false); frozen = false; } }
+        void Freeze()   { if (oscOk && !frozen) { SendBool(oscPort, oscParam, true); frozen = true; Log($"anchor ON ({oscParam})"); } }
+        void Unfreeze() { if (oscOk && frozen) { SendBool(oscPort, oscParam, false); frozen = false; Log("anchor off"); } }
 
         Log($"running: hold both to drag; hold both still ~1s = lock mode, ~3s = reset " +
             $"(poll {intervalMs} ms, smoothing {smoothing:F2}, lockParam '{lockParam}', oscPort {oscPort}).");
@@ -188,16 +188,20 @@ public static class FramePlayspaceMover
             var r = HandRaw(ETrackedControllerRole.RightHand, out var rx, out var ry, out var rz);
             var both = HandHeld(ETrackedControllerRole.LeftHand, leftSrc) && HandHeld(ETrackedControllerRole.RightHand, rightSrc);
             var mid = new Vec3((lx + rx) / 2, (ly + ry) / 2, (lz + rz) / 2);
+            var heading = MathF.Atan2(rz - lz, rx - lx);   // yaw of the left→right hand line in the XZ plane
             var now = Environment.TickCount64 / 1000.0;
 
-            var tick = policy.Step(both, l && r, mid, now);
+            var tick = policy.Step(both, l && r, mid, heading, now);
 
             switch (tick.Gesture)
             {
                 case GestureEvent.ModeToggle:
+                    // Lock mode is a PERSISTENT anchor: toggling it on freezes the avatar and keeps it
+                    // frozen across as many drag/release cycles as you like, so you can reposition the
+                    // playspace repeatedly while the avatar stays put. Toggle off (or reset) to release.
                     lockMode = !lockMode;
-                    if (!lockMode) Unfreeze();   // turning the mode off clears any active freeze
-                    Log($"lock mode {(lockMode ? "ON" : "off")}");
+                    if (lockMode) Freeze(); else Unfreeze();
+                    Log($"lock mode {(lockMode ? "ON (anchored)" : "off")}");
                     break;
                 case GestureEvent.Reset:
                     lockMode = false;
@@ -207,10 +211,6 @@ public static class FramePlayspaceMover
                     break;
             }
 
-            // Send the GGL freeze only once the hold is a confirmed drag (not a still-hold gesture),
-            // so merely arming a mode never flickers the avatar.
-            if (tick.DragConfirmed && lockMode) Freeze();
-
             switch (tick.Move.Kind)
             {
                 case MoveKind.Grab:
@@ -218,11 +218,13 @@ public static class FramePlayspaceMover
                     break;
                 case MoveKind.Move:
                     var m = WorkingStanding();
+                    ApplyYawAboutPivot(ref m, tick.Move.Dyaw, mid.X, mid.Z);   // twist to rotate about the hands
                     m.m3 += tick.Move.Dx; m.m7 += tick.Move.Dy; m.m11 += tick.Move.Dz;
                     CommitPoseOnly(m);
                     break;
                 case MoveKind.Release:
-                    Unfreeze();                      // let the avatar follow tracking again
+                    // The anchor is NOT released here — lock mode persists across drags until you
+                    // toggle it off or reset.
                     var f = WorkingStanding();
                     Log($"locked T=[{f.m3:F3},{f.m7:F3},{f.m11:F3}]");
                     break;
@@ -236,6 +238,29 @@ public static class FramePlayspaceMover
     /// UDP 127.0.0.1:9000 by default; the message is hand-encoded so the child needs no OSC dependency.
     /// Best-effort: a send failure (VRChat not running, OSC off, avatar without the param) is swallowed —
     /// the drag still works, it just won't anchor the avatar.</summary>
+    /// <summary>Rotates the standing pose by <paramref name="dyaw"/> radians about the vertical axis,
+    /// pivoting on the raw-space point (px,pz) — the hand midpoint — so the world turns around the user
+    /// rather than around the tracking origin. Composes onto the existing rotation and translation.</summary>
+    private static void ApplyYawAboutPivot(ref HmdMatrix34_t m, float dyaw, float px, float pz)
+    {
+        if (dyaw == 0f) return;
+        var c = MathF.Cos(dyaw);
+        var s = MathF.Sin(dyaw);
+
+        // newR = Ry(dyaw) * R  — only the X and Z basis rows change; the Y row is untouched.
+        float m0 = c * m.m0 + s * m.m8, m1 = c * m.m1 + s * m.m9, m2 = c * m.m2 + s * m.m10;
+        float m8 = -s * m.m0 + c * m.m8, m9 = -s * m.m1 + c * m.m9, m10 = -s * m.m2 + c * m.m10;
+
+        // t' = Ry(dyaw) * (t - P) + P, in XZ only (Y translation unchanged).
+        float dx = m.m3 - px, dz = m.m11 - pz;
+        float tx = c * dx + s * dz + px;
+        float tz = -s * dx + c * dz + pz;
+
+        m.m0 = m0; m.m1 = m1; m.m2 = m2;
+        m.m8 = m8; m.m9 = m9; m.m10 = m10;
+        m.m3 = tx; m.m11 = tz;
+    }
+
     private static void SendBool(int oscPort, string address, bool value)
     {
         try
