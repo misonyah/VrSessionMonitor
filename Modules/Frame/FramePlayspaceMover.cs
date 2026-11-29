@@ -72,28 +72,33 @@ public static class FramePlayspaceMover
         // Modern SteamVR Input so the Frame's back buttons (/input/bumper — NOT a legacy button) can
         // drive the move, and so input still arrives while the dashboard/an overlay has focus: an
         // action set at overlay-GLOBAL priority is read over the dashboard, which legacy input is not.
-        ulong moveSet = 0, moveAction = 0, leftSrc = 0, rightSrc = 0;
+        ulong moveSet = 0, walkSet = 0, moveAction = 0, leftSrc = 0, rightSrc = 0;
         var manifest = Path.Combine(AppContext.BaseDirectory, "PlayspaceMoverActions", "actions.json");
         var me = inp.SetActionManifestPath(manifest);
         var e1 = inp.GetActionSetHandle("/actions/move", ref moveSet);
         var e2 = inp.GetActionHandle("/actions/move/in/Move", ref moveAction);
         inp.GetInputSourceHandle("/user/hand/left", ref leftSrc);
         inp.GetInputSourceHandle("/user/hand/right", ref rightSrc);
+        // Sticks live in a SEPARATE action set so it can be activated ONLY in lock mode. A high-priority
+        // set that binds the thumbstick suppresses VRChat's own stick wherever it is active, so binding
+        // the sticks in the always-on set stole normal walking even when not locked.
         ulong walkAction = 0, turnAction = 0;
-        inp.GetActionHandle("/actions/move/in/Walk", ref walkAction);
-        inp.GetActionHandle("/actions/move/in/Turn", ref turnAction);
+        inp.GetActionSetHandle("/actions/walk", ref walkSet);
+        inp.GetActionHandle("/actions/walk/in/Walk", ref walkAction);
+        inp.GetActionHandle("/actions/walk/in/Turn", ref turnAction);
         var actions = me == EVRInputError.None && e1 == EVRInputError.None && e2 == EVRInputError.None && moveAction != 0;
-        Log($"action input: manifest={me} set={e1} action={e2} sticks={(walkAction != 0 && turnAction != 0)} -> {(actions ? "enabled (back buttons)" : "grips only")}");
+        Log($"action input: manifest={me} set={e1} action={e2} sticks={(walkSet != 0 && walkAction != 0 && turnAction != 0)} -> {(actions ? "enabled (back buttons)" : "grips only")}");
 
-        var activeSets = new[]
+        VRActiveActionSet_t ActiveSet(ulong set) => new()
         {
-            new VRActiveActionSet_t
-            {
-                ulActionSet = moveSet,
-                ulRestrictedToDevice = OpenVR.k_ulInvalidInputValueHandle,
-                nPriority = OpenVR.k_nActionSetOverlayGlobalPriorityMin,
-            }
+            ulActionSet = set,
+            ulRestrictedToDevice = OpenVR.k_ulInvalidInputValueHandle,
+            nPriority = OpenVR.k_nActionSetOverlayGlobalPriorityMin,
         };
+        // Bumpers always active (to catch the lock-toggle gesture); the stick set is added only while
+        // locked so VRChat keeps the thumbstick for normal locomotion otherwise.
+        var moveOnlySets = new[] { ActiveSet(moveSet) };
+        var moveAndWalkSets = new[] { ActiveSet(moveSet), ActiveSet(walkSet) };
         var activeSetSize = (uint)Marshal.SizeOf(typeof(VRActiveActionSet_t));
         var digitalSize = (uint)Marshal.SizeOf(typeof(InputDigitalActionData_t));
         var analogSize = (uint)Marshal.SizeOf(typeof(InputAnalogActionData_t));
@@ -292,7 +297,8 @@ public static class FramePlayspaceMover
         while (true)
         {
             Thread.Sleep(intervalMs);
-            if (actions) inp.UpdateActionState(activeSets, activeSetSize);
+            // Capture the stick set only while locked, so VRChat keeps the thumbstick for walking otherwise.
+            if (actions) inp.UpdateActionState(lockMode ? moveAndWalkSets : moveOnlySets, activeSetSize);
             RefreshPoses();   // one native pose read per tick; HandRaw/HeadRaw just index the buffer
 
             var l = HandRaw(ETrackedControllerRole.LeftHand, out var lx, out var ly, out var lz);

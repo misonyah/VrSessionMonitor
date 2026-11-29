@@ -15,16 +15,20 @@
           "path": "/user/hand/right/input/bumper",
           "mode": "button",
           "inputs": { "click": { "output": "/actions/move/in/Move" } }
-        },
+        }
+      ]
+    },
+    "/actions/walk": {
+      "sources": [
         {
           "path": "/user/hand/left/input/thumbstick",
           "mode": "joystick",
-          "inputs": { "position": { "output": "/actions/move/in/Walk" } }
+          "inputs": { "position": { "output": "/actions/walk/in/Walk" } }
         },
         {
           "path": "/user/hand/right/input/thumbstick",
           "mode": "joystick",
-          "inputs": { "position": { "output": "/actions/move/in/Turn" } }
+          "inputs": { "position": { "output": "/actions/walk/in/Turn" } }
         }
       ]
     }

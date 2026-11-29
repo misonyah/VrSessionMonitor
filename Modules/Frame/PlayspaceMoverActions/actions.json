@@ -4,19 +4,21 @@
   ],
   "actions": [
     { "name": "/actions/move/in/Move", "type": "boolean", "requirement": "optional" },
-    { "name": "/actions/move/in/Walk", "type": "vector2", "requirement": "optional" },
-    { "name": "/actions/move/in/Turn", "type": "vector2", "requirement": "optional" }
+    { "name": "/actions/walk/in/Walk", "type": "vector2", "requirement": "optional" },
+    { "name": "/actions/walk/in/Turn", "type": "vector2", "requirement": "optional" }
   ],
   "action_sets": [
-    { "name": "/actions/move", "usage": "leftright" }
+    { "name": "/actions/move", "usage": "leftright" },
+    { "name": "/actions/walk", "usage": "leftright" }
   ],
   "localization": [
     {
       "language_tag": "en_US",
       "/actions/move": "Playspace Move",
       "/actions/move/in/Move": "Hold to move the playspace",
-      "/actions/move/in/Walk": "Left stick: slide the playspace (while anchored)",
-      "/actions/move/in/Turn": "Right stick: turn / rise (while anchored)"
+      "/actions/walk": "Playspace Walk (while anchored)",
+      "/actions/walk/in/Walk": "Left stick: slide the playspace",
+      "/actions/walk/in/Turn": "Right stick: turn / rise"
     }
   ]
 }
