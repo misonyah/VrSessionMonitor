@@ -17,6 +17,18 @@ public enum MoveKind
     Release,
 }
 
+/// <summary>A discrete gesture recognised from a both-held-STILL hold (as opposed to a drag). Fired
+/// once per hold when the hold has stayed within the move threshold for long enough.</summary>
+public enum GestureEvent
+{
+    /// <summary>No gesture this tick.</summary>
+    None,
+    /// <summary>Held both still past the mode-hold time: toggle lock mode.</summary>
+    ModeToggle,
+    /// <summary>Held both still past the reset-hold time: reset modes and the playspace offset.</summary>
+    Reset,
+}
+
 /// <summary>A standing-pose command with the raw-space translation delta for <see cref="MoveKind.Move"/>.</summary>
 public readonly record struct MoveCommand(MoveKind Kind, float Dx, float Dy, float Dz)
 {
@@ -26,42 +38,83 @@ public readonly record struct MoveCommand(MoveKind Kind, float Dx, float Dy, flo
     public static MoveCommand Move(float dx, float dy, float dz) => new(MoveKind.Move, dx, dy, dz);
 }
 
+/// <summary>One tick's full outcome: the standing-pose <see cref="Move"/> command, any discrete
+/// <see cref="Gesture"/> recognised this tick, and <see cref="DragConfirmed"/> — true on the single
+/// tick a hold is first recognised as a real drag (hands moved past the threshold). The loop sends the
+/// lock-mode OSC freeze on DragConfirmed rather than on Grab, so merely holding still to toggle a mode
+/// never fires a spurious freeze.</summary>
+public readonly record struct TickResult(MoveCommand Move, GestureEvent Gesture, bool DragConfirmed)
+{
+    public static readonly TickResult Idle = new(MoveCommand.None, GestureEvent.None, false);
+    public static TickResult Of(MoveCommand move, GestureEvent gesture = GestureEvent.None, bool dragConfirmed = false)
+        => new(move, gesture, dragConfirmed);
+}
+
 /// <summary>
-/// The two-hand grab-drag as a pure state machine, with no OpenVR: feed it per tick whether both
-/// triggers (grips or the bound back buttons) are held and the raw-space hand midpoint, and it
-/// returns what to do to the chaperone standing pose. Holding both triggers grabs; moving the hands
-/// pulls the playspace by the hand delta times <paramref name="speed"/> in all three axes (lift to
-/// rise, lower to sink); releasing locks. Measuring the midpoint in RAW space is what stops a move
-/// from feeding back on itself when the standing origin shifts — the same reasoning as
-/// <see cref="Floor.FrameFloorPolicy"/>.
+/// The two-hand grab-drag plus the both-held-still gestures, as a pure state machine with no OpenVR:
+/// feed it per tick whether both triggers (grips or the bound back buttons) are held, whether the
+/// hands are tracking, the raw-space hand midpoint, and a monotonic clock. It returns what to do to
+/// the chaperone standing pose, plus any discrete gesture.
 ///
-/// There is deliberately no hold-still auto-recenter: standing still must never snap the playspace
-/// back (the behaviour the standalone tool's --noreset removed).
+/// Dragging is unchanged: holding both grabs, moving the (low-passed) hand midpoint pulls the
+/// playspace by the hand delta times <paramref name="speed"/> in all three axes, releasing locks.
+/// Measuring the midpoint in RAW space is what stops a move from feeding back on itself when the
+/// standing origin shifts.
+///
+/// Gestures layer on top WITHOUT changing drag behaviour. While both are held, the policy tracks how
+/// far the midpoint has strayed from where the hold began:
+/// <list type="bullet">
+/// <item>Move past <c>moveThresholdMeters</c> → it is a drag; <see cref="TickResult.DragConfirmed"/>
+///   fires once and no gesture can fire for the rest of this hold.</item>
+/// <item>Stay within the threshold past <c>modeHoldSeconds</c> → <see cref="GestureEvent.ModeToggle"/>
+///   fires once; past <c>resetHoldSeconds</c> → <see cref="GestureEvent.Reset"/> fires once.</item>
+/// </list>
+/// So the natural flow is: hold both still ~1 s to arm lock mode, then — without releasing — move to
+/// drag with the avatar frozen; hold still ~3 s to reset. There is deliberately no hold-still
+/// auto-recenter of the drag itself: standing still never snaps the playspace back on its own.
 /// </summary>
 public sealed class PlayspaceMoverPolicy
 {
     private readonly float _speed;
     private readonly float _alpha;
+    private readonly double _modeHold;
+    private readonly double _resetHold;
+    private readonly float _moveThreshold;
+
     private bool _dragging;
     private Vec3 _anchor;
     private Vec3 _smoothed;
 
+    // Gesture tracking for the current both-held hold.
+    private double _heldStart;
+    private Vec3 _heldStartMid;
+    private float _maxDisp;
+    private bool _dragConfirmed;
+    private bool _modeFired;
+    private bool _resetFired;
+
     /// <param name="speed">Hand-movement → playspace-movement gain.</param>
     /// <param name="smoothing">Low-pass factor in (0,1] applied to the hand midpoint BEFORE the gain,
-    /// so the gain multiplies intent rather than tracking noise. 1 = no smoothing (raw, jittery on the
-    /// Frame's noisy inside-out tracking); lower damps the jitter at the cost of a little lag. It is a
-    /// pure low-pass with no steady-state error, so holding the hands steady still converges on the
-    /// full offset — reach is unaffected.</param>
-    public PlayspaceMoverPolicy(float speed, float smoothing = 1f)
+    /// so the gain multiplies intent rather than tracking noise. 1 = no smoothing. It is a pure
+    /// low-pass with no steady-state error, so reach is unaffected.</param>
+    /// <param name="modeHoldSeconds">Both-held-still time before <see cref="GestureEvent.ModeToggle"/>.</param>
+    /// <param name="resetHoldSeconds">Both-held-still time before <see cref="GestureEvent.Reset"/>.</param>
+    /// <param name="moveThresholdMeters">How far the midpoint may stray from the hold's start before the
+    /// hold counts as a drag and gestures are suppressed.</param>
+    public PlayspaceMoverPolicy(float speed, float smoothing = 1f,
+        double modeHoldSeconds = 1.0, double resetHoldSeconds = 3.0, float moveThresholdMeters = 0.04f)
     {
         _speed = speed;
         _alpha = Math.Clamp(smoothing, 0.001f, 1f);
+        _modeHold = modeHoldSeconds;
+        _resetHold = resetHoldSeconds;
+        _moveThreshold = moveThresholdMeters;
     }
 
     /// <summary>True while both triggers are held with the hands tracking.</summary>
     public bool Dragging => _dragging;
 
-    public MoveCommand Step(bool bothHeld, bool handsValid, Vec3 midpoint)
+    public TickResult Step(bool bothHeld, bool handsValid, Vec3 midpoint, double nowSeconds)
     {
         if (bothHeld && handsValid)
         {
@@ -69,7 +122,13 @@ public sealed class PlayspaceMoverPolicy
             {
                 _dragging = true;
                 _anchor = _smoothed = midpoint;
-                return MoveCommand.Grab;
+                _heldStart = nowSeconds;
+                _heldStartMid = midpoint;
+                _maxDisp = 0f;
+                _dragConfirmed = false;
+                _modeFired = false;
+                _resetFired = false;
+                return TickResult.Of(MoveCommand.Grab);
             }
 
             // Low-pass the midpoint, then measure the delta from the smoothed point. With _alpha == 1
@@ -79,22 +138,48 @@ public sealed class PlayspaceMoverPolicy
                 _smoothed.Y + _alpha * (midpoint.Y - _smoothed.Y),
                 _smoothed.Z + _alpha * (midpoint.Z - _smoothed.Z));
 
-            var cmd = MoveCommand.Move(
+            var move = MoveCommand.Move(
                 (_smoothed.X - _anchor.X) * _speed,
                 (_smoothed.Y - _anchor.Y) * _speed,
                 (_smoothed.Z - _anchor.Z) * _speed);
             _anchor = _smoothed;
-            return cmd;
+
+            // Gesture recognition runs off the RAW midpoint (not the smoothed one) so the still/drag
+            // decision reflects real hand travel.
+            var disp = Dist(midpoint, _heldStartMid);
+            if (disp > _maxDisp) _maxDisp = disp;
+
+            var dragConfirmed = false;
+            var gesture = GestureEvent.None;
+
+            if (_maxDisp > _moveThreshold)
+            {
+                if (!_dragConfirmed) { _dragConfirmed = true; dragConfirmed = true; }
+            }
+            else
+            {
+                var elapsed = nowSeconds - _heldStart;
+                if (!_resetFired && elapsed >= _resetHold) { _resetFired = true; gesture = GestureEvent.Reset; }
+                else if (!_modeFired && elapsed >= _modeHold) { _modeFired = true; gesture = GestureEvent.ModeToggle; }
+            }
+
+            return TickResult.Of(move, gesture, dragConfirmed);
         }
 
         if (_dragging && !bothHeld)
         {
             _dragging = false;
-            return MoveCommand.Release;
+            return TickResult.Of(MoveCommand.Release);
         }
 
         // Held but hands not tracking (keep the drag and the anchor, emit no motion so a tracking
         // blip can't fling the playspace), or simply idle.
-        return MoveCommand.None;
+        return TickResult.Idle;
+    }
+
+    private static float Dist(Vec3 a, Vec3 b)
+    {
+        float dx = a.X - b.X, dy = a.Y - b.Y, dz = a.Z - b.Z;
+        return MathF.Sqrt(dx * dx + dy * dy + dz * dz);
     }
 }

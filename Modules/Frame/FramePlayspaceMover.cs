@@ -24,9 +24,11 @@ public static class FramePlayspaceMover
     private static void Log(string s) =>
         Console.Error.WriteLine($"{DateTime.Now:yyyy-MM-dd HH:mm:ss} [FrameMover] {s}");
 
-    /// <summary>Entered from <c>VrSessionMonitor.exe --playspace-mover &lt;dllPath&gt; &lt;speed&gt; &lt;intervalMs&gt;</c>.
-    /// Loops until the process is killed; returns only on an unrecoverable setup error.</summary>
-    public static int RunAsChildProcess(string openVrApiDllPath, double speed, int intervalMs, double smoothing)
+    /// <summary>Entered from <c>VrSessionMonitor.exe --playspace-mover &lt;dllPath&gt; &lt;speed&gt; &lt;intervalMs&gt;
+    /// &lt;smoothing&gt; &lt;lockEmote&gt; &lt;oscPort&gt;</c>. Loops until the process is killed; returns only on an
+    /// unrecoverable setup error.</summary>
+    public static int RunAsChildProcess(string openVrApiDllPath, double speed, int intervalMs, double smoothing,
+        int lockEmote, int oscPort)
     {
         OpenVrNativeGate.HookApiResolver(openVrApiDllPath);
         var ms = Math.Clamp(intervalMs, 10, 250);
@@ -34,7 +36,7 @@ public static class FramePlayspaceMover
         while (true)
         {
             if (!Connect()) { Thread.Sleep(5000); continue; }
-            try { RunLoop((float)speed, ms, (float)smoothing); }
+            try { RunLoop((float)speed, ms, (float)smoothing, lockEmote, oscPort); }
             catch (Exception ex) { Log($"loop ended: {ex.Message}"); }
             finally { try { OpenVR.Shutdown(); } catch { /* best effort */ } }
             Thread.Sleep(3000);   // SteamVR likely stopped/restarting; reconnect
@@ -50,7 +52,7 @@ public static class FramePlayspaceMover
         return false;
     }
 
-    private static void RunLoop(float speed, int intervalMs, float smoothing)
+    private static void RunLoop(float speed, int intervalMs, float smoothing, int lockEmote, int oscPort)
     {
         var sys = OpenVR.System;
         var cs = OpenVR.ChaperoneSetup;
@@ -162,7 +164,19 @@ public static class FramePlayspaceMover
         }
 
         var policy = new PlayspaceMoverPolicy(speed, smoothing);
-        Log($"running: hold both triggers (grips or bound back buttons) to move; release to lock (poll {intervalMs} ms, smoothing {smoothing:F2}).");
+
+        // "Home" = the standing pose when this session's loop started, so a reset gesture puts the
+        // playspace back where it was before any dragging this run — the "reset offset" the user wants.
+        var home = WorkingStanding();
+        var lockMode = false;    // armed by the 1 s hold; makes a drag send the GGL freeze over OSC
+        var frozen = false;      // whether we have an outstanding OSC freeze to clear
+        var oscOk = lockEmote != 0;
+
+        void Freeze()   { if (oscOk && !frozen) { SendVrcEmote(oscPort, lockEmote); frozen = true; } }
+        void Unfreeze() { if (frozen) { SendVrcEmote(oscPort, 0); frozen = false; } }
+
+        Log($"running: hold both to drag; hold both still ~1s = lock mode, ~3s = reset " +
+            $"(poll {intervalMs} ms, smoothing {smoothing:F2}, lockEmote {lockEmote}, oscPort {oscPort}).");
 
         while (true)
         {
@@ -173,23 +187,79 @@ public static class FramePlayspaceMover
             var r = HandRaw(ETrackedControllerRole.RightHand, out var rx, out var ry, out var rz);
             var both = HandHeld(ETrackedControllerRole.LeftHand, leftSrc) && HandHeld(ETrackedControllerRole.RightHand, rightSrc);
             var mid = new Vec3((lx + rx) / 2, (ly + ry) / 2, (lz + rz) / 2);
+            var now = Environment.TickCount64 / 1000.0;
 
-            var cmd = policy.Step(both, l && r, mid);
-            switch (cmd.Kind)
+            var tick = policy.Step(both, l && r, mid, now);
+
+            switch (tick.Gesture)
+            {
+                case GestureEvent.ModeToggle:
+                    lockMode = !lockMode;
+                    if (!lockMode) Unfreeze();   // turning the mode off clears any active freeze
+                    Log($"lock mode {(lockMode ? "ON" : "off")}");
+                    break;
+                case GestureEvent.Reset:
+                    lockMode = false;
+                    Unfreeze();
+                    CommitFull(home);            // put the playspace back where the loop started
+                    Log($"reset: offset cleared, lock mode off, home T=[{home.m3:F3},{home.m7:F3},{home.m11:F3}]");
+                    break;
+            }
+
+            // Send the GGL freeze only once the hold is a confirmed drag (not a still-hold gesture),
+            // so merely arming a mode never flickers the avatar.
+            if (tick.DragConfirmed && lockMode) Freeze();
+
+            switch (tick.Move.Kind)
             {
                 case MoveKind.Grab:
                     CommitFull(WorkingStanding());   // seed bounds for the pose-only commits that follow
                     break;
                 case MoveKind.Move:
                     var m = WorkingStanding();
-                    m.m3 += cmd.Dx; m.m7 += cmd.Dy; m.m11 += cmd.Dz;
+                    m.m3 += tick.Move.Dx; m.m7 += tick.Move.Dy; m.m11 += tick.Move.Dz;
                     CommitPoseOnly(m);
                     break;
                 case MoveKind.Release:
+                    Unfreeze();                      // let the avatar follow tracking again
                     var f = WorkingStanding();
                     Log($"locked T=[{f.m3:F3},{f.m7:F3},{f.m11:F3}]");
                     break;
             }
         }
+    }
+
+    /// <summary>Sends VRChat an OSC input message setting the <c>VRCEmote</c> avatar parameter, which
+    /// GoGo Loco reads to drive its poses/freeze. VRChat listens for OSC input on UDP 127.0.0.1:9000 by
+    /// default; the int message is hand-encoded so the child needs no OSC dependency. Best-effort: a
+    /// send failure (VRChat not running, OSC off) is swallowed — the drag still works, it just won't
+    /// freeze the avatar.</summary>
+    private static void SendVrcEmote(int oscPort, int value)
+    {
+        try
+        {
+            var packet = BuildOscInt("/avatar/parameters/VRCEmote", value);
+            using var udp = new System.Net.Sockets.UdpClient();
+            udp.Send(packet, packet.Length, "127.0.0.1", oscPort);
+        }
+        catch (Exception ex) { Log($"OSC VRCEmote={value} failed: {ex.Message}"); }
+    }
+
+    /// <summary>Encodes a minimal OSC message with a single int32 argument: the address padded with
+    /// NULs to a 4-byte boundary, the type tag ",i" padded likewise, then the value big-endian.</summary>
+    private static byte[] BuildOscInt(string address, int value)
+    {
+        static int Pad4(int n) => (n + 4) & ~3;   // next multiple of 4, always leaving >=1 NUL
+
+        var addr = System.Text.Encoding.ASCII.GetBytes(address);
+        var tag = System.Text.Encoding.ASCII.GetBytes(",i");
+        var buf = new byte[Pad4(addr.Length) + Pad4(tag.Length) + 4];
+
+        var o = 0;
+        Array.Copy(addr, 0, buf, o, addr.Length); o = Pad4(addr.Length);
+        Array.Copy(tag, 0, buf, o, tag.Length); o += Pad4(tag.Length);
+        buf[o] = (byte)(value >> 24); buf[o + 1] = (byte)(value >> 16);
+        buf[o + 2] = (byte)(value >> 8); buf[o + 3] = (byte)value;
+        return buf;
     }
 }
