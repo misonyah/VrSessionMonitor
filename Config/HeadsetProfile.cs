@@ -160,7 +160,10 @@ public static class HeadsetProfiles
         {
             [HeadsetPartNames.HotspotKeeper] = true, [HeadsetPartNames.LinkStatus] = true,
             [HeadsetPartNames.RemoteFaceTracking] = true, [HeadsetPartNames.FrameFloor] = true,
-            [HeadsetPartNames.FramePlayspaceMover] = true, [HeadsetPartNames.KeepHeadsetMicUnmuted] = true,
+            // Playspace mover is seeded OFF: it continuously commits to the live chaperone while the
+            // Frame session is up, so it stays opt-in rather than an unconditional default. Enable it
+            // per profile to drag the playspace with the Frame back buttons.
+            [HeadsetPartNames.FramePlayspaceMover] = false, [HeadsetPartNames.KeepHeadsetMicUnmuted] = true,
         },
         HeadsetCommands = new() { new HeadsetCommand { Name = "Babble eye+mouth (VFT)", Command = BabbleBothTrackingCommand } },
     };
