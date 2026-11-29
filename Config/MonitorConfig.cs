@@ -820,15 +820,25 @@ public sealed class FramePlayspaceMoverConfig
     /// the chaperone commit.</summary>
     public int PollIntervalMs { get; set; } = 40;
 
-    /// <summary>The bool avatar parameter toggled over OSC while lock mode drags, to anchor the avatar
-    /// so it doesn't wall-freeze for other players (sent true on grab, false on release/reset). Default
-    /// is GoGo Loco's <c>Go/Stationary</c>, a standard GoGo Loco parameter name — not machine-specific.
-    /// Blank disables the OSC send (lock mode still toggles but anchors nothing). Named without the
-    /// <c>/avatar/parameters/</c> prefix, which the sender adds.</summary>
-    public string LockModeParam { get; set; } = "Go/Stationary";
+    /// <summary>Bool avatar parameters toggled over OSC while lock mode is on — all set true when lock
+    /// engages, false when it releases/resets. Default is GoGo Loco's <c>Go/Stationary</c> (anchors the
+    /// avatar locally and frees the thumbstick for the mover). Add your avatar's own params here, e.g. a
+    /// synced floor-collider disable like <c>FloorCollider/Disabled$&lt;hash&gt;</c> so your tail stops
+    /// clipping the floor while flying — those names are avatar-specific, so they live here, not in the
+    /// default. Named without the <c>/avatar/parameters/</c> prefix, which the sender adds.</summary>
+    public List<string> LockModeParams { get; set; } = new() { "Go/Stationary" };
 
     /// <summary>UDP port VRChat listens on for OSC input. 9000 is VRChat's default.</summary>
     public int OscPort { get; set; } = 9000;
+
+    /// <summary>The standing-pose floor height (metres) the 3 s reset snaps to — a clean pose with
+    /// identity rotation and X/Z recentred to 0, so reset reliably un-sticks you from the floor/geometry
+    /// rather than returning to a drifted spot.</summary>
+    public double ResetFloorY { get; set; } = -1.65;
+
+    /// <summary>Show a SteamVR notification toast when lock mode switches / resets. Needs a notification
+    /// overlay (XSOverlay / OVR Toolkit) running to render; harmless no-op otherwise.</summary>
+    public bool Notifications { get; set; } = true;
 }
 
 public sealed class AudioConfig

@@ -36,14 +36,16 @@ public sealed class ChildProcessMover : IMoverProcess
             var speed = _config.FramePlayspaceMover.DragSpeed.ToString(CultureInfo.InvariantCulture);
             var interval = _config.FramePlayspaceMover.PollIntervalMs.ToString(CultureInfo.InvariantCulture);
             var smoothing = _config.FramePlayspaceMover.DragSmoothing.ToString(CultureInfo.InvariantCulture);
-            var lockParam = _config.FramePlayspaceMover.LockModeParam ?? "";
+            var lockParam = string.Join(",", _config.FramePlayspaceMover.LockModeParams ?? new());
             var oscPort = _config.FramePlayspaceMover.OscPort.ToString(CultureInfo.InvariantCulture);
+            var floorY = _config.FramePlayspaceMover.ResetFloorY.ToString(CultureInfo.InvariantCulture);
+            var notify = _config.FramePlayspaceMover.Notifications ? "1" : "0";
             var proc = new Process
             {
                 StartInfo = new ProcessStartInfo
                 {
                     FileName = exe,
-                    Arguments = $"--playspace-mover \"{_config.Paths.OpenVrApiDllPath}\" {speed} {interval} {smoothing} \"{lockParam}\" {oscPort}",
+                    Arguments = $"--playspace-mover \"{_config.Paths.OpenVrApiDllPath}\" {speed} {interval} {smoothing} \"{lockParam}\" {oscPort} {floorY} {notify}",
                     RedirectStandardError = true,
                     UseShellExecute = false,
                     CreateNoWindow = true,

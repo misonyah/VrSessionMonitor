@@ -27,16 +27,22 @@ public static class FramePlayspaceMover
     /// <summary>Entered from <c>VrSessionMonitor.exe --playspace-mover &lt;dllPath&gt; &lt;speed&gt; &lt;intervalMs&gt;
     /// &lt;smoothing&gt; &lt;lockParam&gt; &lt;oscPort&gt;</c>. Loops until the process is killed; returns only on an
     /// unrecoverable setup error.</summary>
+    [DllImport("winmm.dll", EntryPoint = "timeBeginPeriod")]
+    private static extern uint TimeBeginPeriod(uint ms);
+
     public static int RunAsChildProcess(string openVrApiDllPath, double speed, int intervalMs, double smoothing,
-        string lockParam, int oscPort)
+        string lockParam, int oscPort, double floorY, bool notify)
     {
         OpenVrNativeGate.HookApiResolver(openVrApiDllPath);
-        var ms = Math.Clamp(intervalMs, 10, 250);
+        // Raise the Windows timer resolution to 1 ms: the default ~15.6 ms quantum makes Thread.Sleep
+        // tick below the headset refresh and unevenly, which reads as judder when committing the pose.
+        try { TimeBeginPeriod(1); } catch { /* winmm unavailable: fall back to the coarse timer */ }
+        var ms = Math.Clamp(intervalMs, 5, 250);
 
         while (true)
         {
             if (!Connect()) { Thread.Sleep(5000); continue; }
-            try { RunLoop((float)speed, ms, (float)smoothing, lockParam, oscPort); }
+            try { RunLoop((float)speed, ms, (float)smoothing, lockParam, oscPort, floorY, notify); }
             catch (Exception ex) { Log($"loop ended: {ex.Message}"); }
             finally { try { OpenVR.Shutdown(); } catch { /* best effort */ } }
             Thread.Sleep(3000);   // SteamVR likely stopped/restarting; reconnect
@@ -52,7 +58,8 @@ public static class FramePlayspaceMover
         return false;
     }
 
-    private static void RunLoop(float speed, int intervalMs, float smoothing, string lockParam, int oscPort)
+    private static void RunLoop(float speed, int intervalMs, float smoothing, string lockParam, int oscPort,
+        double floorY, bool notify)
     {
         var sys = OpenVR.System;
         var cs = OpenVR.ChaperoneSetup;
@@ -72,8 +79,11 @@ public static class FramePlayspaceMover
         var e2 = inp.GetActionHandle("/actions/move/in/Move", ref moveAction);
         inp.GetInputSourceHandle("/user/hand/left", ref leftSrc);
         inp.GetInputSourceHandle("/user/hand/right", ref rightSrc);
+        ulong walkAction = 0, turnAction = 0;
+        inp.GetActionHandle("/actions/move/in/Walk", ref walkAction);
+        inp.GetActionHandle("/actions/move/in/Turn", ref turnAction);
         var actions = me == EVRInputError.None && e1 == EVRInputError.None && e2 == EVRInputError.None && moveAction != 0;
-        Log($"action input: manifest={me} set={e1} action={e2} -> {(actions ? "enabled (back buttons)" : "grips only")}");
+        Log($"action input: manifest={me} set={e1} action={e2} sticks={(walkAction != 0 && turnAction != 0)} -> {(actions ? "enabled (back buttons)" : "grips only")}");
 
         var activeSets = new[]
         {
@@ -86,6 +96,19 @@ public static class FramePlayspaceMover
         };
         var activeSetSize = (uint)Marshal.SizeOf(typeof(VRActiveActionSet_t));
         var digitalSize = (uint)Marshal.SizeOf(typeof(InputDigitalActionData_t));
+        var analogSize = (uint)Marshal.SizeOf(typeof(InputAnalogActionData_t));
+
+        // Reads a vector2 stick action (x,y). Returns false/zeroed if the action is missing or inactive.
+        bool Stick(ulong handle, out float x, out float y)
+        {
+            x = y = 0;
+            if (!actions || handle == 0) return false;
+            var d = new InputAnalogActionData_t();
+            if (inp.GetAnalogActionData(handle, ref d, analogSize, OpenVR.k_ulInvalidInputValueHandle) != EVRInputError.None || !d.bActive)
+                return false;
+            x = d.x; y = d.y;
+            return true;
+        }
 
         bool ActionHeld(ulong src)
         {
@@ -104,19 +127,42 @@ public static class FramePlayspaceMover
         }
         bool HandHeld(ETrackedControllerRole role, ulong src) => GripHeld(role) || ActionHeld(src);
 
+        // One pose buffer, refreshed once per tick (RefreshPoses) and shared by the head/hand readers.
+        // Allocating a 64-slot pose array and re-fetching three times per tick at 125 Hz churned the GC
+        // into periodic pauses — the hiccup. Read from this instead.
+        var poses = new TrackedDevicePose_t[OpenVR.k_unMaxTrackedDeviceCount];
+        void RefreshPoses() => sys.GetDeviceToAbsoluteTrackingPose(ETrackingUniverseOrigin.TrackingUniverseRawAndUncalibrated, 0f, poses);
+
         // Hand position in the RAW universe: frame-stable, so a drag delta measured here does not feed
         // back on itself as the standing origin shifts.
         bool HandRaw(ETrackedControllerRole role, out float x, out float y, out float z)
         {
             x = y = z = 0;
             var idx = sys.GetTrackedDeviceIndexForControllerRole(role);
-            if (idx == OpenVR.k_unTrackedDeviceIndexInvalid) return false;
-            var poses = new TrackedDevicePose_t[OpenVR.k_unMaxTrackedDeviceCount];
-            sys.GetDeviceToAbsoluteTrackingPose(ETrackingUniverseOrigin.TrackingUniverseRawAndUncalibrated, 0f, poses);
-            if (!poses[idx].bPoseIsValid) return false;
+            if (idx == OpenVR.k_unTrackedDeviceIndexInvalid || !poses[idx].bPoseIsValid) return false;
             x = poses[idx].mDeviceToAbsoluteTracking.m3;
             y = poses[idx].mDeviceToAbsoluteTracking.m7;
             z = poses[idx].mDeviceToAbsoluteTracking.m11;
+            return true;
+        }
+
+        // The HMD's raw-space position and horizontal look direction, for head-relative stick walking.
+        // fwd/right are flattened onto the floor plane and normalised; px/pz are the pivot for turning.
+        // Full 3D look direction (fwX,fwY,fwZ, normalised) plus horizontal right (rX,rZ) and the raw
+        // pivot (px,pz). The caller flattens the forward for level walking, or uses it whole to fly
+        // along the view. OpenVR: a device looks down its -Z; its +X is to the right.
+        bool HeadRaw(out float px, out float pz, out float fwX, out float fwY, out float fwZ, out float rX, out float rZ)
+        {
+            px = pz = fwX = fwY = fwZ = rX = rZ = 0;
+            var h = poses[OpenVR.k_unTrackedDeviceIndex_Hmd];
+            if (!h.bPoseIsValid) return false;
+            var m = h.mDeviceToAbsoluteTracking;
+            px = m.m3; pz = m.m11;
+            float fx = -m.m2, fy = -m.m6, fz = -m.m10, rx = m.m0, rz = m.m8;
+            var fl = MathF.Sqrt(fx * fx + fy * fy + fz * fz);
+            var rl = MathF.Sqrt(rx * rx + rz * rz);
+            if (fl < 1e-4f || rl < 1e-4f) return false;
+            fwX = fx / fl; fwY = fy / fl; fwZ = fz / fl; rX = rx / rl; rZ = rz / rl;
             return true;
         }
 
@@ -167,29 +213,98 @@ public static class FramePlayspaceMover
 
         // "Home" = the standing pose when this session's loop started, so a reset gesture puts the
         // playspace back where it was before any dragging this run — the "reset offset" the user wants.
-        var home = WorkingStanding();
-        var lockMode = false;    // armed by the 1 s hold; makes a drag send the GGL freeze over OSC
-        var frozen = false;      // whether we have an outstanding OSC freeze to clear
-        var oscParam = string.IsNullOrWhiteSpace(lockParam) ? "" : "/avatar/parameters/" + lockParam.Trim();
-        var oscOk = oscParam.Length > 0;
+        // Lock mode can drive SEVERAL avatar params at once (comma-separated), all set true on lock and
+        // false on unlock — e.g. Go/Stationary (anchor + frees the stick) plus a synced FloorCollider
+        // disable so the tail stops clipping the floor for everyone while you fly.
+        var paramNames = (lockParam ?? "")
+            .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        var oscParams = paramNames.Select(p => "/avatar/parameters/" + p).ToArray();
+        var oscOk = oscParams.Length > 0;
 
-        void Freeze()   { if (oscOk && !frozen) { SendBool(oscPort, oscParam, true); frozen = true; Log($"anchor ON ({oscParam})"); } }
-        void Unfreeze() { if (oscOk && frozen) { SendBool(oscPort, oscParam, false); frozen = false; Log("anchor off"); } }
+        // On (re)start, read the FIRST lock param's CURRENT value over OSCQuery so the mover agrees with
+        // reality after a restart that left the avatar anchored (we don't send OSC false on exit).
+        var initial = oscOk ? FetchCurrentBool(paramNames[0]) : null;
+        var lockMode = initial ?? false;   // armed by the 1 s hold; drives the sticks and the OSC anchor
+        var frozen = lockMode;             // whether the OSC anchor params are currently asserted
+        if (initial is bool ib) Log($"fetched lock mode on start: {(ib ? "ON (anchored)" : "off")}");
 
-        Log($"running: hold both to drag; hold both still ~1s = lock mode, ~3s = reset " +
-            $"(poll {intervalMs} ms, smoothing {smoothing:F2}, lockParam '{lockParam}', oscPort {oscPort}).");
+        // SteamVR notification toast on mode changes, rendered by a notification overlay (XSOverlay /
+        // OVR Toolkit, if running). Created once; no-op when notifications are off or no provider exists.
+        ulong notifyOverlay = 0;
+        if (notify) OpenVR.Overlay?.CreateOverlay("vrsm.frame.mover", "VRSM Mover", ref notifyOverlay);
+        void Notify(string text)
+        {
+            if (!notify || notifyOverlay == 0) return;
+            try
+            {
+                var nt = OpenVR.Notifications;
+                if (nt is null) return;
+                var bmp = new NotificationBitmap_t();
+                uint id = 0;
+                nt.CreateNotification(notifyOverlay, 0, EVRNotificationType.Transient, text,
+                    EVRNotificationStyle.Application, ref bmp, ref id);
+            }
+            catch { /* no notification provider available */ }
+        }
+        if (initial is bool ib2) Notify($"Frame mover: lock {(ib2 ? "ON" : "off")}");
+
+        void SetAll(bool on) { foreach (var p in oscParams) SendBool(oscPort, p, on); }
+        void Freeze()   { if (oscOk && !frozen) { SetAll(true); frozen = true; Log($"anchor ON ({string.Join(", ", oscParams)})"); } }
+        void Unfreeze() { if (oscOk && frozen) { SetAll(false); frozen = false; Log("anchor off"); } }
+
+        // Reset target: a CLEAN floor pose — identity rotation, X/Z recentred to 0, floor height Y. This
+        // is what reliably un-sticks you, unlike snapping back to a drifted captured pose.
+        HmdMatrix34_t CleanFloor() => new() { m0 = 1, m5 = 1, m10 = 1, m7 = (float)floorY };
+
+        // Stick locomotion while anchored (the VrTestRoom model): left stick slides the playspace
+        // head-relative, right stick turns (X) and rises/sinks (Y). Active ONLY in lock mode — there
+        // Go/Stationary has suppressed VRChat's own stick-walk, so the stick is free to drive us and
+        // the motion is a playspace shift (uncollided, through walls). Speeds are deliberate constants.
+        const float stickMove = 6.0f;      // m/s at full deflection
+        const float stickTurn = 1.92f;     // rad/s (~110°/s)
+        const float stickRise = 3.5f;      // m/s vertical
+        const float stickDead = 0.15f;
+        const float stickEase = 0.35f;     // per-tick low-pass on stick input → smoother accel/stop
+        var prevNow = 0.0;
+        float swx = 0, swy = 0, stx = 0, sty = 0;   // eased stick values
+
+        Log($"running: hold both to drag; hold both still ~1s = lock mode, ~3s = reset; " +
+            $"in lock mode the sticks walk/turn (poll {intervalMs} ms, smoothing {smoothing:F2}, " +
+            $"lockParams '{string.Join(",", paramNames)}', oscPort {oscPort}, floorY {floorY}, notify {notify}).");
+
+        // Startup auto-heal: if a crashed/killed previous instance left the playspace offset so the head
+        // sits underground or absurdly high (standing height outside a plausible 0–3 m), snap to a clean
+        // floor so you are never stranded with no mover to reset. A normal setup (eye height ~1–1.8 m)
+        // passes untouched.
+        RefreshPoses();
+        var hmd0 = poses[OpenVR.k_unTrackedDeviceIndex_Hmd];
+        if (hmd0.bPoseIsValid)
+        {
+            var standingY = hmd0.mDeviceToAbsoluteTracking.m7 - WorkingStanding().m7;
+            if (standingY < 0f || standingY > 3f)
+            {
+                CommitFull(CleanFloor());
+                Log($"startup auto-heal: standing height {standingY:F2} m implausible → clean floor (Y={floorY})");
+                Notify("Frame mover: reset to floor");
+            }
+        }
 
         while (true)
         {
             Thread.Sleep(intervalMs);
             if (actions) inp.UpdateActionState(activeSets, activeSetSize);
+            RefreshPoses();   // one native pose read per tick; HandRaw/HeadRaw just index the buffer
 
             var l = HandRaw(ETrackedControllerRole.LeftHand, out var lx, out var ly, out var lz);
             var r = HandRaw(ETrackedControllerRole.RightHand, out var rx, out var ry, out var rz);
-            var both = HandHeld(ETrackedControllerRole.LeftHand, leftSrc) && HandHeld(ETrackedControllerRole.RightHand, rightSrc);
+            var leftHeld = HandHeld(ETrackedControllerRole.LeftHand, leftSrc);
+            var rightHeld = HandHeld(ETrackedControllerRole.RightHand, rightSrc);
+            var both = leftHeld && rightHeld;
             var mid = new Vec3((lx + rx) / 2, (ly + ry) / 2, (lz + rz) / 2);
             var heading = MathF.Atan2(rz - lz, rx - lx);   // yaw of the left→right hand line in the XZ plane
             var now = Environment.TickCount64 / 1000.0;
+            var dt = prevNow <= 0 ? 0.0 : Math.Clamp(now - prevNow, 0.0, 0.1);
+            prevNow = now;
 
             var tick = policy.Step(both, l && r, mid, heading, now);
 
@@ -202,12 +317,14 @@ public static class FramePlayspaceMover
                     lockMode = !lockMode;
                     if (lockMode) Freeze(); else Unfreeze();
                     Log($"lock mode {(lockMode ? "ON (anchored)" : "off")}");
+                    Notify($"Frame mover: lock {(lockMode ? "ON" : "off")}");
                     break;
                 case GestureEvent.Reset:
                     lockMode = false;
                     Unfreeze();
-                    CommitFull(home);            // put the playspace back where the loop started
-                    Log($"reset: offset cleared, lock mode off, home T=[{home.m3:F3},{home.m7:F3},{home.m11:F3}]");
+                    CommitFull(CleanFloor());    // snap to a clean floor pose: identity rot, X/Z 0, floor Y
+                    Log($"reset: clean floor, lock mode off (floorY={floorY})");
+                    Notify("Frame mover: reset to floor");
                     break;
             }
 
@@ -229,6 +346,50 @@ public static class FramePlayspaceMover
                     Log($"locked T=[{f.m3:F3},{f.m7:F3},{f.m11:F3}]");
                     break;
             }
+
+            // Stick locomotion, only while anchored (otherwise the sticks belong to VRChat).
+            if (lockMode && dt > 0)
+            {
+                Stick(walkAction, out var wx, out var wy);
+                Stick(turnAction, out var tx, out var ty);
+                if (MathF.Abs(wx) < stickDead) wx = 0;
+                if (MathF.Abs(wy) < stickDead) wy = 0;
+                if (MathF.Abs(tx) < stickDead) tx = 0;
+                if (MathF.Abs(ty) < stickDead) ty = 0;
+
+                // Ease toward the raw stick so starts/stops glide instead of stepping; snap the tiny
+                // decaying residual to zero so a centred stick fully stops.
+                swx += stickEase * (wx - swx); swy += stickEase * (wy - swy);
+                stx += stickEase * (tx - stx); sty += stickEase * (ty - sty);
+                if (MathF.Abs(swx) < 0.005f) swx = 0;
+                if (MathF.Abs(swy) < 0.005f) swy = 0;
+                if (MathF.Abs(stx) < 0.005f) stx = 0;
+                if (MathF.Abs(sty) < 0.005f) sty = 0;
+
+                if ((swx != 0 || swy != 0 || stx != 0 || sty != 0)
+                    && HeadRaw(out var hpx, out var hpz, out var fX, out var fY, out var fZ, out var rX, out var rZ))
+                {
+                    // Hold ONLY the left bumper to fly along the full view direction (look up to rise);
+                    // otherwise the forward axis is flattened to the floor so you walk level.
+                    var fly = leftHeld && !rightHeld;
+                    float foX = fX, foY = fY, foZ = fZ;
+                    if (!fly)
+                    {
+                        var hl = MathF.Sqrt(fX * fX + fZ * fZ);
+                        if (hl < 1e-4f) { foX = foZ = 0; } else { foX = fX / hl; foZ = fZ / hl; }
+                        foY = 0;
+                    }
+
+                    var sm = WorkingStanding();
+                    var dts = stickMove * (float)dt;
+                    // Negated vs the grab-drag convention so pushing forward WALKS you forward.
+                    sm.m3 -= (rX * swx + foX * swy) * dts;
+                    sm.m7 -= foY * swy * dts + sty * stickRise * (float)dt;           // view-vertical + right stick up
+                    sm.m11 -= (rZ * swx + foZ * swy) * dts;
+                    ApplyYawAboutPivot(ref sm, stx * stickTurn * (float)dt, hpx, hpz); // right stick X = turn
+                    CommitPoseOnly(sm);
+                }
+            }
         }
     }
 
@@ -238,6 +399,63 @@ public static class FramePlayspaceMover
     /// UDP 127.0.0.1:9000 by default; the message is hand-encoded so the child needs no OSC dependency.
     /// Best-effort: a send failure (VRChat not running, OSC off, avatar without the param) is swallowed —
     /// the drag still works, it just won't anchor the avatar.</summary>
+    /// <summary>Reads the avatar's current value for a bool parameter over VRChat's OSCQuery HTTP
+    /// service, so the mover can sync its lock state on (re)start. Returns null if VRChat/OSCQuery or
+    /// the parameter can't be reached. Best-effort and one-shot; never throws.</summary>
+    private static bool? FetchCurrentBool(string param)
+    {
+        try
+        {
+            if (FindVrChatOscQueryPort() is not int port) return null;
+            using var http = new HttpClient { Timeout = TimeSpan.FromMilliseconds(600) };
+            var json = http.GetStringAsync($"http://127.0.0.1:{port}/avatar/parameters/{param}").GetAwaiter().GetResult();
+            using var doc = System.Text.Json.JsonDocument.Parse(json);
+            if (!doc.RootElement.TryGetProperty("VALUE", out var arr)
+                || arr.ValueKind != System.Text.Json.JsonValueKind.Array || arr.GetArrayLength() == 0)
+                return null;
+            var v = arr[0];
+            return v.ValueKind switch
+            {
+                System.Text.Json.JsonValueKind.True => true,
+                System.Text.Json.JsonValueKind.False => false,
+                System.Text.Json.JsonValueKind.Number => v.GetDouble() != 0,
+                _ => (bool?)null,
+            };
+        }
+        catch (Exception ex) { Log($"lock-mode fetch failed: {ex.Message}"); return null; }
+    }
+
+    /// <summary>Finds VRChat's OSCQuery HTTP port — it is a dynamic localhost TCP listener — by probing
+    /// each loopback listener's <c>/?HOST_INFO</c> for VRChat's name. No mDNS/library dependency.</summary>
+    private static int? FindVrChatOscQueryPort()
+    {
+        try
+        {
+            var ports = System.Net.NetworkInformation.IPGlobalProperties.GetIPGlobalProperties()
+                .GetActiveTcpListeners()
+                .Where(e => System.Net.IPAddress.IsLoopback(e.Address) || e.Address.Equals(System.Net.IPAddress.Any))
+                .Select(e => e.Port).Distinct().ToArray();
+
+            // Probe every loopback listener CONCURRENTLY — a sequential scan with per-port timeouts
+            // took ~9 s on a machine with many listeners. HttpClient is safe for concurrent GETs, and
+            // its Timeout bounds the whole sweep to one timeout's worth of wall time.
+            using var http = new HttpClient { Timeout = TimeSpan.FromMilliseconds(400) };
+            var tasks = ports.Select(async port =>
+            {
+                try
+                {
+                    var info = await http.GetStringAsync($"http://127.0.0.1:{port}/?HOST_INFO");
+                    return info.Contains("VRChat", StringComparison.OrdinalIgnoreCase) ? port : -1;
+                }
+                catch { return -1; }
+            }).ToArray();
+            Task.WaitAll(tasks);
+            foreach (var t in tasks) if (t.Result > 0) return t.Result;
+        }
+        catch { /* best effort */ }
+        return null;
+    }
+
     /// <summary>Rotates the standing pose by <paramref name="dyaw"/> radians about the vertical axis,
     /// pivoting on the raw-space point (px,pz) — the hand midpoint — so the world turns around the user
     /// rather than around the tracking origin. Composes onto the existing rotation and translation.</summary>

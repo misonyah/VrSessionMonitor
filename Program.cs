@@ -77,7 +77,9 @@ static class Program
             var smoothing = args.Length > 4 && double.TryParse(args[4], System.Globalization.CultureInfo.InvariantCulture, out var sm) ? sm : 0.35;
             var lockParam = args.Length > 5 ? args[5] : "";
             var oscPort = args.Length > 6 && int.TryParse(args[6], System.Globalization.CultureInfo.InvariantCulture, out var op) ? op : 9000;
-            Environment.Exit(Modules.Frame.FramePlayspaceMover.RunAsChildProcess(dll, speed, interval, smoothing, lockParam, oscPort));
+            var floorY = args.Length > 7 && double.TryParse(args[7], System.Globalization.CultureInfo.InvariantCulture, out var fy) ? fy : -1.65;
+            var notify = args.Length <= 8 || args[8] != "0";   // default on; "0" disables
+            Environment.Exit(Modules.Frame.FramePlayspaceMover.RunAsChildProcess(dll, speed, interval, smoothing, lockParam, oscPort, floorY, notify));
             return;
         }
 
