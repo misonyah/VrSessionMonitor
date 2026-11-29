@@ -26,7 +26,7 @@ public static class FramePlayspaceMover
 
     /// <summary>Entered from <c>VrSessionMonitor.exe --playspace-mover &lt;dllPath&gt; &lt;speed&gt; &lt;intervalMs&gt;</c>.
     /// Loops until the process is killed; returns only on an unrecoverable setup error.</summary>
-    public static int RunAsChildProcess(string openVrApiDllPath, double speed, int intervalMs)
+    public static int RunAsChildProcess(string openVrApiDllPath, double speed, int intervalMs, double smoothing)
     {
         OpenVrNativeGate.HookApiResolver(openVrApiDllPath);
         var ms = Math.Clamp(intervalMs, 10, 250);
@@ -34,7 +34,7 @@ public static class FramePlayspaceMover
         while (true)
         {
             if (!Connect()) { Thread.Sleep(5000); continue; }
-            try { RunLoop((float)speed, ms); }
+            try { RunLoop((float)speed, ms, (float)smoothing); }
             catch (Exception ex) { Log($"loop ended: {ex.Message}"); }
             finally { try { OpenVR.Shutdown(); } catch { /* best effort */ } }
             Thread.Sleep(3000);   // SteamVR likely stopped/restarting; reconnect
@@ -50,7 +50,7 @@ public static class FramePlayspaceMover
         return false;
     }
 
-    private static void RunLoop(float speed, int intervalMs)
+    private static void RunLoop(float speed, int intervalMs, float smoothing)
     {
         var sys = OpenVR.System;
         var cs = OpenVR.ChaperoneSetup;
@@ -161,8 +161,8 @@ public static class FramePlayspaceMover
             cs.CommitWorkingCopy(EChaperoneConfigFile.Live);
         }
 
-        var policy = new PlayspaceMoverPolicy(speed);
-        Log($"running: hold both triggers (grips or bound back buttons) to move; release to lock (poll {intervalMs} ms).");
+        var policy = new PlayspaceMoverPolicy(speed, smoothing);
+        Log($"running: hold both triggers (grips or bound back buttons) to move; release to lock (poll {intervalMs} ms, smoothing {smoothing:F2}).");
 
         while (true)
         {

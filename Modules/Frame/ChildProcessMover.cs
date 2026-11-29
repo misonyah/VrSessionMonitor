@@ -35,12 +35,13 @@ public sealed class ChildProcessMover : IMoverProcess
 
             var speed = _config.FramePlayspaceMover.DragSpeed.ToString(CultureInfo.InvariantCulture);
             var interval = _config.FramePlayspaceMover.PollIntervalMs.ToString(CultureInfo.InvariantCulture);
+            var smoothing = _config.FramePlayspaceMover.DragSmoothing.ToString(CultureInfo.InvariantCulture);
             var proc = new Process
             {
                 StartInfo = new ProcessStartInfo
                 {
                     FileName = exe,
-                    Arguments = $"--playspace-mover \"{_config.Paths.OpenVrApiDllPath}\" {speed} {interval}",
+                    Arguments = $"--playspace-mover \"{_config.Paths.OpenVrApiDllPath}\" {speed} {interval} {smoothing}",
                     RedirectStandardError = true,
                     UseShellExecute = false,
                     CreateNoWindow = true,

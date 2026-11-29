@@ -41,10 +41,22 @@ public readonly record struct MoveCommand(MoveKind Kind, float Dx, float Dy, flo
 public sealed class PlayspaceMoverPolicy
 {
     private readonly float _speed;
+    private readonly float _alpha;
     private bool _dragging;
     private Vec3 _anchor;
+    private Vec3 _smoothed;
 
-    public PlayspaceMoverPolicy(float speed) => _speed = speed;
+    /// <param name="speed">Hand-movement → playspace-movement gain.</param>
+    /// <param name="smoothing">Low-pass factor in (0,1] applied to the hand midpoint BEFORE the gain,
+    /// so the gain multiplies intent rather than tracking noise. 1 = no smoothing (raw, jittery on the
+    /// Frame's noisy inside-out tracking); lower damps the jitter at the cost of a little lag. It is a
+    /// pure low-pass with no steady-state error, so holding the hands steady still converges on the
+    /// full offset — reach is unaffected.</param>
+    public PlayspaceMoverPolicy(float speed, float smoothing = 1f)
+    {
+        _speed = speed;
+        _alpha = Math.Clamp(smoothing, 0.001f, 1f);
+    }
 
     /// <summary>True while both triggers are held with the hands tracking.</summary>
     public bool Dragging => _dragging;
@@ -56,15 +68,22 @@ public sealed class PlayspaceMoverPolicy
             if (!_dragging)
             {
                 _dragging = true;
-                _anchor = midpoint;
+                _anchor = _smoothed = midpoint;
                 return MoveCommand.Grab;
             }
 
+            // Low-pass the midpoint, then measure the delta from the smoothed point. With _alpha == 1
+            // this collapses to the raw (midpoint - anchor) * speed.
+            _smoothed = new Vec3(
+                _smoothed.X + _alpha * (midpoint.X - _smoothed.X),
+                _smoothed.Y + _alpha * (midpoint.Y - _smoothed.Y),
+                _smoothed.Z + _alpha * (midpoint.Z - _smoothed.Z));
+
             var cmd = MoveCommand.Move(
-                (midpoint.X - _anchor.X) * _speed,
-                (midpoint.Y - _anchor.Y) * _speed,
-                (midpoint.Z - _anchor.Z) * _speed);
-            _anchor = midpoint;
+                (_smoothed.X - _anchor.X) * _speed,
+                (_smoothed.Y - _anchor.Y) * _speed,
+                (_smoothed.Z - _anchor.Z) * _speed);
+            _anchor = _smoothed;
             return cmd;
         }
 

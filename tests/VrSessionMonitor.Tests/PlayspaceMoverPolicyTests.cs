@@ -54,6 +54,48 @@ public class PlayspaceMoverPolicyTests
     }
 
     [Fact]
+    public void Smoothing_attenuates_the_first_step_instead_of_jumping()
+    {
+        var p = new PlayspaceMoverPolicy(speed: 1f, smoothing: 0.5f);
+        p.Step(true, true, V(0, 1, 0));                   // grab at origin
+
+        var cmd = p.Step(true, true, V(0.1f, 1, 0));      // hand +0.1, but low-passed
+
+        Assert.Equal(MoveKind.Move, cmd.Kind);
+        Assert.Equal(0.05f, cmd.Dx, 3);                   // 0.5 * 0.1, not the full jump
+    }
+
+    [Fact]
+    public void Smoothing_converges_to_the_full_offset_with_no_steady_state_error()
+    {
+        var p = new PlayspaceMoverPolicy(speed: 1f, smoothing: 0.5f);
+        p.Step(true, true, V(0, 1, 0));                   // grab
+
+        var sum = 0f;
+        for (var i = 0; i < 40; i++)
+            sum += p.Step(true, true, V(0.1f, 1, 0)).Dx;  // hand held steady at +0.1
+
+        Assert.Equal(0.1f, sum, 3);                       // total travel = the real offset; reach intact
+    }
+
+    [Fact]
+    public void Smoothing_damps_alternating_jitter_below_its_raw_amplitude()
+    {
+        var p = new PlayspaceMoverPolicy(speed: 1f, smoothing: 0.3f);
+        p.Step(true, true, V(0, 1, 0));                   // grab at origin
+
+        // Hand shaking +/-0.1 each tick: unsmoothed this emits up to +/-0.2 (anchor chases the noise).
+        var maxAbs = 0f;
+        for (var i = 0; i < 20; i++)
+        {
+            var jitter = (i % 2 == 0) ? 0.1f : -0.1f;
+            maxAbs = Math.Max(maxAbs, Math.Abs(p.Step(true, true, V(jitter, 1, 0)).Dx));
+        }
+
+        Assert.True(maxAbs < 0.1f, $"jitter not damped below raw amplitude: {maxAbs}");
+    }
+
+    [Fact]
     public void Releasing_after_a_drag_emits_release_and_clears_dragging()
     {
         var p = new PlayspaceMoverPolicy(speed: 3f);

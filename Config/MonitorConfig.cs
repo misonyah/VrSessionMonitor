@@ -811,6 +811,11 @@ public sealed class FramePlayspaceMoverConfig
     /// higher pulls you further per hand sweep. Kept modest so a stranger's first grab isn't violent.</summary>
     public double DragSpeed { get; set; } = 3.0;
 
+    /// <summary>Low-pass smoothing on the hand midpoint before the gain, in (0,1]. 1 = raw (jittery on
+    /// the Frame's noisy inside-out tracking); lower damps the shake at the cost of a little lag.
+    /// Converges on the full offset with no steady-state error, so it does not reduce reach.</summary>
+    public double DragSmoothing { get; set; } = 0.35;
+
     /// <summary>Input/commit poll interval in milliseconds. 40 ms (~25 Hz) is smooth without hammering
     /// the chaperone commit.</summary>
     public int PollIntervalMs { get; set; } = 40;
