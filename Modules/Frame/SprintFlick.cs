@@ -26,7 +26,7 @@ public sealed class SprintFlick
     /// <param name="pushThreshold">Stick magnitude (0..1) that counts as "pushed".</param>
     /// <param name="centerThreshold">Stick magnitude below which the stick counts as released/centered;
     /// below <paramref name="pushThreshold"/> for hysteresis.</param>
-    public SprintFlick(double windowSeconds = 0.4, float pushThreshold = 0.5f, float centerThreshold = 0.2f)
+    public SprintFlick(double windowSeconds = 0.25, float pushThreshold = 0.5f, float centerThreshold = 0.2f)
     {
         _window = Math.Max(0.0, windowSeconds);
         _push = pushThreshold;

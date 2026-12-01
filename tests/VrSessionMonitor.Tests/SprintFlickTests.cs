@@ -70,6 +70,22 @@ public class SprintFlickTests
     }
 
     [Fact]
+    public void Default_window_is_a_snappy_quarter_second()
+    {
+        // The mover constructs `new SprintFlick()`, so the default window is what you feel in VR: a
+        // ~0.3s gap between flicks is too slow, a ~0.2s gap sprints.
+        var slow = new SprintFlick();
+        slow.Step(1.0f, 0.05); slow.Step(0.0f, 0.05);
+        slow.Step(0.0f, 0.3);                       // 0.3s gap
+        Assert.False(slow.Step(1.0f, 0.05));
+
+        var quick = new SprintFlick();
+        quick.Step(1.0f, 0.05); quick.Step(0.0f, 0.05);
+        quick.Step(0.0f, 0.2);                      // 0.2s gap
+        Assert.True(quick.Step(1.0f, 0.05));
+    }
+
+    [Fact]
     public void Re_arm_with_another_double_flick_after_ending()
     {
         var s = New();

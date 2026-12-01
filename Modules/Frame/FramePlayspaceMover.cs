@@ -239,6 +239,7 @@ public static class FramePlayspaceMover
         // OVR Toolkit, if running). Created once; no-op when notifications are off or no provider exists.
         ulong notifyOverlay = 0;
         if (notify) OpenVR.Overlay?.CreateOverlay("vrsm.frame.mover", "VRSM Mover", ref notifyOverlay);
+        uint lastNotifyId = 0;   // the previous toast, dismissed before the next so they don't stack
         void Notify(string text)
         {
             if (!notify || notifyOverlay == 0) return;
@@ -246,10 +247,14 @@ public static class FramePlayspaceMover
             {
                 var nt = OpenVR.Notifications;
                 if (nt is null) return;
+                // Dismiss the previous toast first so a quick run of mode changes replaces one toast
+                // in place instead of piling several on top of each other.
+                if (lastNotifyId != 0) { nt.RemoveNotification(lastNotifyId); lastNotifyId = 0; }
                 var bmp = new NotificationBitmap_t();
                 uint id = 0;
                 nt.CreateNotification(notifyOverlay, 0, EVRNotificationType.Transient, text,
                     EVRNotificationStyle.Application, ref bmp, ref id);
+                lastNotifyId = id;
             }
             catch { /* no notification provider available */ }
         }
@@ -415,8 +420,10 @@ public static class FramePlayspaceMover
                     var sm = WorkingStanding();
                     var dts = (sprinting ? stickMove * sprintMult : stickMove) * (float)dt;
                     // Right-stick vertical (rise/sink) is GATED by the right bumper, so a bare right
-                    // stick only turns; hold the right bumper to lift/drop the playspace.
-                    var rise = rightHeld ? sty * stickRise * (float)dt : 0f;
+                    // stick only turns; hold the right bumper to lift/drop the playspace. Sprint (armed
+                    // by the walk-stick double-flick) multiplies the vertical too, so holding the walk
+                    // stick while you rise lifts/drops at the boosted speed.
+                    var rise = rightHeld ? sty * (sprinting ? stickRise * sprintMult : stickRise) * (float)dt : 0f;
                     // Negated vs the grab-drag convention so pushing forward WALKS you forward.
                     sm.m3 -= (rX * swx + foX * swy) * dts;
                     sm.m7 -= foY * swy * dts + rise;                                   // view-vertical + right-bumper rise
