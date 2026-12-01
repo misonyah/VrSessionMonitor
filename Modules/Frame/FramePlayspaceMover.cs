@@ -272,8 +272,15 @@ public static class FramePlayspaceMover
         const float stickRise = 3.5f;      // m/s vertical
         const float stickDead = 0.15f;
         const float stickEase = 0.35f;     // per-tick low-pass on stick input → smoother accel/stop
+        const float sprintMult = 3.0f;     // walk-stick speed multiplier while sprinting (→ 18 m/s)
         var prevNow = 0.0;
         float swx = 0, swy = 0, stx = 0, sty = 0;   // eased stick values
+
+        // Double-flick the walk stick (push, release, push again quickly) to sprint: while sprinting the
+        // whole walk-stick translation is multiplied by sprintMult, and it holds until the stick centers.
+        // Fed the RAW (deadzoned) walk-stick magnitude so the flick is crisp; turn and vertical rise are
+        // separate sticks and unaffected.
+        var sprint = new SprintFlick();
 
         // "Ghost" fade: while flying (lock-mode stick locomotion that slides the playspace through
         // world geometry) ramp an avatar OSC float 0→1 so a Poiyomi fade/dissolve goes transparent as
@@ -285,7 +292,8 @@ public static class FramePlayspaceMover
         float lastGhostSent = -1f;
 
         Log($"running: hold both to drag; hold both still ~1s = lock mode, ~3s = reset; " +
-            $"in lock mode the sticks walk/turn, right-stick vertical needs the right bumper " +
+            $"in lock mode the sticks walk/turn, right-stick vertical needs the right bumper, " +
+            $"double-flick the walk stick to sprint {sprintMult:F0}x " +
             $"(poll {intervalMs} ms, smoothing {smoothing:F2}, lockParams '{string.Join(",", paramNames)}', " +
             $"oscPort {oscPort}, floorY {floorY}, notify {notify}, " +
             $"ghost {(ghost is not null ? $"'{ghostParam}' ramp {ghostRampSeconds:F2}s" : "off")}).");
@@ -377,6 +385,10 @@ public static class FramePlayspaceMover
                 if (MathF.Abs(tx) < stickDead) tx = 0;
                 if (MathF.Abs(ty) < stickDead) ty = 0;
 
+                // Step the sprint detector on the raw (deadzoned) walk-stick magnitude EVERY locked tick
+                // so it sees the release between the two flicks and the centering that ends a sprint.
+                var sprinting = sprint.Step(MathF.Sqrt(wx * wx + wy * wy), dt);
+
                 // Ease toward the raw stick so starts/stops glide instead of stepping; snap the tiny
                 // decaying residual to zero so a centred stick fully stops.
                 swx += stickEase * (wx - swx); swy += stickEase * (wy - swy);
@@ -401,7 +413,7 @@ public static class FramePlayspaceMover
                     }
 
                     var sm = WorkingStanding();
-                    var dts = stickMove * (float)dt;
+                    var dts = (sprinting ? stickMove * sprintMult : stickMove) * (float)dt;
                     // Right-stick vertical (rise/sink) is GATED by the right bumper, so a bare right
                     // stick only turns; hold the right bumper to lift/drop the playspace.
                     var rise = rightHeld ? sty * stickRise * (float)dt : 0f;
