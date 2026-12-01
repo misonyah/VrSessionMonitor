@@ -7,9 +7,9 @@ using VrSessionMonitor.Logging;
 using VrSessionMonitor.Modules.Frame;
 using VrSessionMonitor.Modules;
 using VrSessionMonitor.Optimizations;
+using VrSessionMonitor.Modules.Suspend;   // always compiled: the freeze table is core, not Home Assistant
 #if INCLUDE_HOME_ASSISTANT
 using VrSessionMonitor.Modules.HomeAssistant;
-using VrSessionMonitor.Modules.Suspend;
 #endif
 
 namespace VrSessionMonitor.Tray;

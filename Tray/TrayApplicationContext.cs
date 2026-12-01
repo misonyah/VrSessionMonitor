@@ -40,21 +40,26 @@ public sealed class TrayApplicationContext : ApplicationContext
     private readonly Modules.Audio.SessionAudioService _sessionAudio;
     private readonly Modules.Audio.MicUnmuteKeeper? _micKeeper;
     private readonly Modules.Battery.BatteryReminderService _batteryReminder;
-#if INCLUDE_OSC
-    private VrChatOscListener? _oscListener;
-    private Modules.Floor.FrameFloorService? _frameFloor;
+    // The playspace mover speaks raw UDP OSC itself and needs none of the OSC packages, so it lives
+    // outside the INCLUDE_OSC guard.
     private Modules.Frame.FramePlayspaceMoverSupervisor? _playspaceMover;
+    // Avatar tracking falls back to OSCQuery over plain HTTP (VrChatOscQueryClient, always compiled),
+    // so the Status tab's avatar row works in an OSC-off build too; live /avatar/change updates just
+    // need the listener.
     private readonly AvatarTracker _avatar = new(Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData) + "Low", "VRChat", "VRChat", "OSC"));
     private DateTime _lastAvatarQueryUtc = DateTime.MinValue;
+
+    /// <summary>The avatar currently worn in VRChat (id + name), for the Status tab and autocomplete.</summary>
+    public AvatarTracker Avatar => _avatar;
+#if INCLUDE_OSC
+    private VrChatOscListener? _oscListener;
+    private Modules.Floor.FrameFloorService? _frameFloor;
     // VRChat's AFK arrives over OSC only when it CHANGES. Until a live value (or a seeded one) is
     // known for the current SteamVR session, ask OSCQuery for it — see SeedAfkIfUnknownAsync.
     private volatile bool _afkKnown;
     private volatile bool _steamVrFullyRunning;
     private DateTime _lastAfkQueryUtc = DateTime.MinValue;
-
-    /// <summary>The avatar currently worn in VRChat (id + name), for the Status tab and autocomplete.</summary>
-    public AvatarTracker Avatar => _avatar;
 #endif
     private readonly Modules.Bluetooth.BluetoothPresenceMonitor _bluetooth;
     private readonly Modules.Bluetooth.BluetoothTriggeredLauncher _bluetoothLauncher;
@@ -480,7 +485,9 @@ public sealed class TrayApplicationContext : ApplicationContext
         // A new session starts with VRChat's AFK flag unchanged (usually still false), so no OSC
         // message ever arrives to move audio back into the headset. Forget the old value and let
         // SeedAfkIfUnknownAsync read the current one.
+#if INCLUDE_OSC
         _steamVr.FullyRunningChanged += running => { _steamVrFullyRunning = running; _afkKnown = false; };
+#endif
         _steamVr.FullyRunningChanged += running => _batteryReminder.HandleSteamVrRunningChanged(running);
         _steamVr.FullyRunningChanged += running => _playspaceMover?.OnSteamVrRunningChanged(running);
 

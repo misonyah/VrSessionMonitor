@@ -188,6 +188,10 @@ It's gated twice, and both gates have to be open for anything to happen:
   it's false nothing connects, polls, or advertises itself, even in a build that includes the
   feature. The setup flow below sets this to `true` for you.
 
+Run `pwsh scripts/build-module-matrix.ps1` after touching any `#if INCLUDE_*` code: it builds
+the app once with each `Include*` switch turned off and fails if any of those builds no longer
+compiles (a normal build only ever exercises the "on" side).
+
 **Caveat before changing the compile flag on an existing install:** `MonitorConfig.Save()` does a
 full-object rewrite, and a build made with `-p:IncludeHomeAssistant=false` has no `HomeAssistant`
 property to write out. The first time any settings change triggers a config save, that whole
