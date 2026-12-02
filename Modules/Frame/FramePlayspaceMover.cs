@@ -35,7 +35,7 @@ public static class FramePlayspaceMover
         string lockParam, int oscPort, double floorY, bool notify,
         bool ghostEnabled, string ghostParam, double ghostRampSeconds)
     {
-        OpenVrNativeGate.HookApiResolver(openVrApiDllPath);
+        FrameOpenVrResolver.Hook(openVrApiDllPath);
         // Raise the Windows timer resolution to 1 ms: the default ~15.6 ms quantum makes Thread.Sleep
         // tick below the headset refresh and unevenly, which reads as judder when committing the pose.
         try { TimeBeginPeriod(1); } catch { /* winmm unavailable: fall back to the coarse timer */ }

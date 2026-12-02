@@ -1,12 +1,13 @@
 using VrSessionMonitor.Config;
 using VrSessionMonitor.Logging;
+using VrSessionMonitor.Modules.ModuleSystem;
 
 namespace VrSessionMonitor.Modules.Frame;
 
 /// <summary>While a SteamLink headset with the LinkStatus part is active, polls its link status over
 /// SSH every 30 s (one call in flight at most) plus the local hotspot-keeper log, keeps a status line
 /// for the UI, and raises one-shot in-headset warnings. Never blocks anything else.</summary>
-public sealed class FrameLinkMonitor : IDisposable
+public sealed class FrameLinkMonitor : IModuleService
 {
     public static readonly TimeSpan Interval = TimeSpan.FromSeconds(30);
     private readonly MonitorConfig _config;

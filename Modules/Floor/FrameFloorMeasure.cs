@@ -40,7 +40,7 @@ public static class FrameFloorMeasure
         // A plain LoadLibrary of the Steam path does NOT satisfy .NET's bare-name P/Invoke resolution
         // (it threw DllNotFoundException unless openvr_api.dll sat next to the exe); a DllImportResolver
         // pointed at the absolute path does.
-        OpenVrNativeGate.HookApiResolver(openVrApiDllPath);
+        Frame.FrameOpenVrResolver.Hook(openVrApiDllPath);
 
         var initError = EVRInitError.None;
         OpenVR.Init(ref initError, EVRApplicationType.VRApplication_Background);

@@ -14,6 +14,9 @@ public static class ModuleCatalog
     private static IReadOnlyList<IVrsmModule> Build()
     {
         var modules = new List<IVrsmModule>();
+#if INCLUDE_FRAME
+        modules.Add(new Frame.FrameModule());
+#endif
         return modules;
     }
 
