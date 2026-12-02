@@ -69,6 +69,7 @@ public sealed class FrameModule : IVrsmModule
         }
 
         contributions.SessionPhases.AddRange(FrameSessionPhases.Create(new SshRunner(), new HotspotKeeperClient()));
+        contributions.SettingsTabs.Add(new ModuleSettingsTab("Steam Frame", host => FrameSettingsTab.Build(context.Config, host)));
         return contributions;
     }
 

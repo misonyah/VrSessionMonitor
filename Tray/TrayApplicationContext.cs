@@ -2,8 +2,8 @@
 using System.Linq;
 using VrSessionMonitor.Config;
 using VrSessionMonitor.Logging;
-using VrSessionMonitor.Modules.Frame;
 using VrSessionMonitor.Modules;
+using VrSessionMonitor.Modules.ModuleSystem;
 using VrSessionMonitor.Optimizations;
 #if INCLUDE_HOME_ASSISTANT
 using VrSessionMonitor.Modules.HomeAssistant;
@@ -17,7 +17,8 @@ public sealed class TrayApplicationContext : ApplicationContext
     private readonly MonitorConfig _config;
     private readonly string _configPath;
     private readonly HeadsetMonitor _headset;
-    private readonly FrameLinkMonitor _frameLink;
+    /// <summary>What each compiled-in optional module contributed (see ModuleCatalog).</summary>
+    private readonly List<ModuleContributions> _moduleContributions;
     private readonly SlimeVrTrackerMonitor _trackers;
     private readonly SteamVrMonitor _steamVr;
     private readonly VrChatMonitor _vrChat;
@@ -40,9 +41,6 @@ public sealed class TrayApplicationContext : ApplicationContext
     private readonly Modules.Audio.SessionAudioService _sessionAudio;
     private readonly Modules.Audio.MicUnmuteKeeper? _micKeeper;
     private readonly Modules.Battery.BatteryReminderService _batteryReminder;
-    // The playspace mover speaks raw UDP OSC itself and needs none of the OSC packages, so it lives
-    // outside the INCLUDE_OSC guard.
-    private Modules.Frame.FramePlayspaceMoverSupervisor? _playspaceMover;
     // Avatar tracking falls back to OSCQuery over plain HTTP (VrChatOscQueryClient, always compiled),
     // so the Status tab's avatar row works in an OSC-off build too; live /avatar/change updates just
     // need the listener.
@@ -54,7 +52,6 @@ public sealed class TrayApplicationContext : ApplicationContext
     public AvatarTracker Avatar => _avatar;
 #if INCLUDE_OSC
     private VrChatOscListener? _oscListener;
-    private Modules.Floor.FrameFloorService? _frameFloor;
     // VRChat's AFK arrives over OSC only when it CHANGES. Until a live value (or a seeded one) is
     // known for the current SteamVR session, ask OSCQuery for it — see SeedAfkIfUnknownAsync.
     private volatile bool _afkKnown;
@@ -252,9 +249,6 @@ public sealed class TrayApplicationContext : ApplicationContext
         _ = SRanipalServicePermissions.EnsureStartStopPermissionAsync(_config);
 
         _headset = new HeadsetMonitor(_config);
-        _frameLink = new FrameLinkMonitor(_config, _headset, new SshRunner(), new HotspotKeeperClient(),
-            msg => SteamVrNotifier.TryNotify(_config, msg),
-            steamVrRunning: () => _steamVr.Current.VrServerRunning);
         _trackers = new SlimeVrTrackerMonitor(_config);
         _steamVr = new SteamVrMonitor(_config);
         _vrChat = new VrChatMonitor(_config);
@@ -292,7 +286,34 @@ public sealed class TrayApplicationContext : ApplicationContext
         var seededOpenXrBefore = _config.SeededOpenXrRuntimeIds.Count;
         Modules.OpenXr.OpenXrRuntimePrefill.Apply(_config, _openXrRuntimeStore.ListAvailable());
         if (_config.SeededOpenXrRuntimeIds.Count != seededOpenXrBefore) _config.Save(_configPath);
-        _orchestrator = new SessionOrchestrator(_config, _trackers, _updateChecker, _adb, openXr: _openXrRuntimeStore);
+
+        // The VR devices follow the active headset. Read the SESSION-scoped id (the orchestrator's,
+        // set for the running session), NOT _headset.ActiveHeadsetId, which clears to "" when the
+        // headset reports offline — that would hand the previous headset's devices on the first
+        // switch after swapping headsets, the exact case this feature exists for. Evaluated lazily,
+        // so the modules attached below can take it before the orchestrator exists.
+        Func<HeadsetProfile?> activeProfile = () => HeadsetProfiles.Find(_config, _orchestrator.ActiveHeadsetId);
+
+        // Optional compile-time modules (see ModuleCatalog). They attach before the orchestrator is
+        // built because their session phases are part of it. The chatbox needs the OSC packages, so
+        // an OSC-off build hands modules none.
+        IChatbox? chatbox = null;
+#if INCLUDE_OSC
+        chatbox = new OscChatbox();
+#endif
+        var moduleContext = new ModuleContext(
+            _config,
+            SaveConfig: () => _config.Save(_configPath),
+            Headset: _headset,
+            SteamVrServerRunning: () => _steamVr.Current.VrServerRunning,
+            OnSteamVrFullyRunningChanged: handler => _steamVr.FullyRunningChanged += handler,
+            ActiveSessionProfile: activeProfile,
+            Chatbox: chatbox,
+            Notify: msg => SteamVrNotifier.TryNotify(_config, msg));
+        _moduleContributions = ModuleCatalog.All.Select(m => m.Attach(moduleContext)).ToList();
+
+        _orchestrator = new SessionOrchestrator(_config, _trackers, _updateChecker, _adb, openXr: _openXrRuntimeStore,
+            phases: _moduleContributions.SelectMany(c => c.SessionPhases));
         _managedApps = new ManagedAppWindowService(_config, new ProcessLauncher());
 
         // Passive BLE presence: never connects, so it cannot take the heart rate strap away from
@@ -305,11 +326,6 @@ public sealed class TrayApplicationContext : ApplicationContext
         // A previous instance killed or crashed mid-session never ran its resume path, leaving its
         // frozen apps stranded. Resume any opted-in app found already frozen before doing anything else.
         _sessionSuspend.ResumeOrphanedFreezes();
-        // The VR devices follow the active headset. Read the SESSION-scoped id (the orchestrator's,
-        // set for the running session), NOT _headset.ActiveHeadsetId, which clears to "" when the
-        // headset reports offline — that would hand the previous headset's devices on the first
-        // switch after swapping headsets, the exact case this feature exists for.
-        Func<HeadsetProfile?> activeProfile = () => HeadsetProfiles.Find(_config, _orchestrator.ActiveHeadsetId);
         _sessionAudio = new Modules.Audio.SessionAudioService(_config, new Modules.Audio.AudioDeviceController(),
             activeProfile: activeProfile);
 
@@ -320,13 +336,6 @@ public sealed class TrayApplicationContext : ApplicationContext
             _micKeeper = new Modules.Audio.MicUnmuteKeeper(_config, new Modules.Audio.AudioDeviceController(), activeProfile);
             _sessionAudio.ContextApplied += _micKeeper.OnContextChanged;
         }
-
-        // Interactive playspace mover (opt-in FramePlayspaceMover part): a crash-isolated child the
-        // supervisor starts while SteamVR is up and the active profile wants it, stopping it when the
-        // session ends. No OSC, no audio dependency — gated purely on SteamVR running + the part.
-        if (HeadsetProfiles.Effective(_config).Any(h => h.Part(HeadsetPartNames.FramePlayspaceMover)))
-            _playspaceMover = new Modules.Frame.FramePlayspaceMoverSupervisor(
-                activeProfile, new Modules.Frame.ChildProcessMover(_config));
 
         // Battery levels can only be read WHILE a session runs; once SteamVR stops the devices are
         // gone. Sample through the session, report at the end.
@@ -360,16 +369,13 @@ public sealed class TrayApplicationContext : ApplicationContext
         // Avatar tracking rides on the same listener: group automation re-sends its value after an
         // avatar change, and the Status tab / parameter autocomplete follow the worn avatar.
         var wantAvatar = _config.VrChatGroupAutomation.Enabled;
-        // The Frame floor fix (opt-in part) rides the same listener: two avatar buttons trigger a
-        // measured chaperone-floor commit. The params must be in the set at construction (the
-        // listener freezes its parameter set there), so enabling the part takes effect on restart.
-        var wantFloor = HeadsetProfiles.Effective(_config).Any(h => h.Part(HeadsetPartNames.FrameFloor));
-        if (wantFloor)
-        {
-            oscParameters.Add(_config.FrameFloor.ProbeParam);
-            oscParameters.Add(_config.FrameFloor.StandingParam);
-        }
-        if (oscParameters.Count > 0 || wantAvatar || wantFloor)
+        // Optional modules' parameters (e.g. the Frame floor buttons) ride the same listener. They must
+        // be in the set at construction (the listener freezes its parameter set there), so enabling a
+        // module part that adds parameters takes effect on restart.
+        var moduleParameters = ModuleCatalog.All.SelectMany(m => m.OscParameters(_config)).ToList();
+        oscParameters.AddRange(moduleParameters);
+        var moduleOscHandlers = _moduleContributions.SelectMany(c => c.OscHandlers).ToList();
+        if (oscParameters.Count > 0 || wantAvatar || moduleOscHandlers.Count > 0)
         {
             _oscListener = new VrChatOscListener(_config, oscParameters, _avatar);
             if (_config.Heartrate.Enabled) _oscListener.ParameterReceived += _heartrate.OnParameter;
@@ -388,19 +394,9 @@ public sealed class TrayApplicationContext : ApplicationContext
                     _afkKnown = true;
             };
 
-            // Measured Frame floor fix. Active headset comes from the session orchestrator (set for
-            // the running session), the OpenVR work runs in a crash-isolated --floor-measure child,
-            // and feedback goes to the VRChat chatbox.
-            if (wantFloor)
-            {
-                _frameFloor = new Modules.Floor.FrameFloorService(
-                    _config,
-                    () => HeadsetProfiles.Find(_config, _orchestrator.ActiveHeadsetId),
-                    new Modules.Floor.ChildProcessFloorMeasureRunner(_config),
-                    new Modules.OscChatbox(),
-                    () => _config.Save(_configPath));
-                _oscListener.ParameterReceived += _frameFloor.OnParameter;
-            }
+            // Modules' OSC handlers (e.g. the Frame's measured floor fix).
+            foreach (var handler in moduleOscHandlers)
+                _oscListener.ParameterReceived += handler;
         }
 #endif
 
@@ -424,7 +420,7 @@ public sealed class TrayApplicationContext : ApplicationContext
         // see SettingsForm's own doc comment for why. Created once and shown/hidden from here on,
         // never recreated.
         _settingsForm = new SettingsForm(this, _config, _configPath, _headset, _trackers, _steamVr,
-            _vrChat, _faceTracking, _eyeTracking, _vrcFtLifecycle, _vrcOscLifecycle, _vhSranipalLifecycle, _slimeLifecycle, _firmwareNotify, _orchestrator, _optimizations, _managedApps, _frameLink, _openXrRuntimeStore);
+            _vrChat, _faceTracking, _eyeTracking, _vrcFtLifecycle, _vrcOscLifecycle, _vhSranipalLifecycle, _slimeLifecycle, _firmwareNotify, _orchestrator, _optimizations, _managedApps, _moduleContributions, _openXrRuntimeStore);
 
         _notifyIcon = new NotifyIcon
         {
@@ -462,6 +458,8 @@ public sealed class TrayApplicationContext : ApplicationContext
         _headset.StateChanged += OnHeadsetStateChanged;
         _headset.StateChanged += _orchestrator.OnHeadsetStateChanged;
         _orchestrator.StateChanged += (_, state) => _settingsForm.UpdateSessionStatus(state.ToString());
+        // A profile whose headset module is compiled out runs no session; say so where the state shows.
+        _orchestrator.HeadsetNotSupported += (_, message) => _settingsForm.UpdateSessionStatus(message);
         _orchestrator.UpdateFindingsAvailable += OnUpdateFindingsAvailable;
         _firmwareNotify.NotificationReceived += (_, _) => _settingsForm.RefreshFirmwareLabel();
         _steamVr.FullyRunningChanged += running => _ = _optimizations.HandleSteamVrRunningChangedAsync(running);
@@ -489,10 +487,9 @@ public sealed class TrayApplicationContext : ApplicationContext
         _steamVr.FullyRunningChanged += running => { _steamVrFullyRunning = running; _afkKnown = false; };
 #endif
         _steamVr.FullyRunningChanged += running => _batteryReminder.HandleSteamVrRunningChanged(running);
-        _steamVr.FullyRunningChanged += running => _playspaceMover?.OnSteamVrRunningChanged(running);
 
         _headset.Start();
-        _frameLink.Start();
+        ModuleHost.StartAll(_moduleContributions.SelectMany(c => c.Services));
         _trackers.Start();
         _steamVr.Start();
         _vrChat.Start();
@@ -899,11 +896,10 @@ public sealed class TrayApplicationContext : ApplicationContext
         Log.Info("Tray", "Exit requested.");
         _notifyIcon.Visible = false;
         _settingsForm.Dispose();
-        _frameLink.Dispose();
+        ModuleHost.DisposeAll(_moduleContributions.SelectMany(c => c.Services));
         _headset.Dispose();
         _trackers.Dispose();
         _steamVr.Dispose();
-        _playspaceMover?.Dispose();
         _vrChat.Dispose();
         _faceTracking.Dispose();
         _eyeTracking.Dispose();

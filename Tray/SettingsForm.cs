@@ -4,8 +4,8 @@ using System.Drawing.Drawing2D;
 using System.Linq;
 using VrSessionMonitor.Config;
 using VrSessionMonitor.Logging;
-using VrSessionMonitor.Modules.Frame;
 using VrSessionMonitor.Modules;
+using VrSessionMonitor.Modules.ModuleSystem;
 using VrSessionMonitor.Optimizations;
 using VrSessionMonitor.Modules.Suspend;   // always compiled: the freeze table is core, not Home Assistant
 #if INCLUDE_HOME_ASSISTANT
@@ -44,9 +44,11 @@ public sealed class SettingsForm : Form
     private readonly SlimeVrLifecycleManager _slimeLifecycle;
     private readonly FirmwareNotificationListener _firmwareNotify;
     private readonly SessionOrchestrator _orchestrator;
-    private readonly FrameLinkMonitor _frameLink;
+    /// <summary>What each compiled-in optional module contributes: Status rows and settings tabs.</summary>
+    private readonly IReadOnlyList<ModuleContributions> _modules;
     private readonly Modules.OpenXr.IOpenXrRuntimeStore _openXr;
-    private Label _frameLinkLabel = null!;
+    /// <summary>Module-owned Status rows, refreshed with the rest of the tab.</summary>
+    private readonly List<(ModuleStatusRow Row, Label Label)> _moduleStatusRows = new();
     private Label _avatarLabel = null!;
     private Label _steamVrAutostartLabel = null!;
     private Button _steamVrAutostartFixButton = null!;
@@ -132,11 +134,11 @@ public sealed class SettingsForm : Form
         SessionOrchestrator orchestrator,
         OptimizationsManager optimizations,
         ManagedAppWindowService managedAppService,
-        FrameLinkMonitor frameLink,
+        IReadOnlyList<ModuleContributions> modules,
         Modules.OpenXr.IOpenXrRuntimeStore openXr)
     {
         _openXr = openXr;
-        _frameLink = frameLink;
+        _modules = modules;
         _owner = owner;
         _config = config;
         _configPath = configPath;
@@ -184,6 +186,8 @@ public sealed class SettingsForm : Form
         _tabs.TabPages.Add(BuildAppsTab());
         _tabs.TabPages.Add(BuildBluetoothTab());
         _tabs.TabPages.Add(BuildAudioTab());
+        foreach (var moduleTab in _modules.SelectMany(m => m.SettingsTabs))
+            _tabs.TabPages.Add(BuildModuleTab(moduleTab));
         _tabs.TabPages.Add(BuildAdvancedTab());
         _optimizationsTabPage = BuildOptimizationsTab();
         _tabs.TabPages.Add(_optimizationsTabPage);
@@ -273,7 +277,8 @@ public sealed class SettingsForm : Form
 
         _sessionStatusLabel = AddStatusRow(layout, "Status");
         _headsetLabel = AddStatusRow(layout, "Headset", BuildHeadsetSelector());
-        _frameLinkLabel = AddStatusRow(layout, "Frame link");
+        foreach (var row in _modules.SelectMany(m => m.StatusRows))
+            _moduleStatusRows.Add((row, AddStatusRow(layout, row.Name)));
         _trackerLabel = AddStatusRow(layout, "Trackers");
         _peripheralLabel = AddStatusRow(layout, "Eye/Face tracking");
 
@@ -1090,9 +1095,19 @@ public sealed class SettingsForm : Form
         _headsetLabel.Text = HeadsetStatusText();
         SetRowStatus(_headsetLabel, _headset.IsOnline ? StatusLevel.Good : StatusLevel.Unknown);
 
-        _frameLinkLabel.Text = _frameLink.StatusText.Length > 0 ? _frameLink.StatusText : "—";
-        SetRowStatus(_frameLinkLabel, _frameLink.StatusText.Length == 0 ? StatusLevel.Unknown
-            : _frameLink.Healthy ? StatusLevel.Good : StatusLevel.Warning);
+        foreach (var (row, label) in _moduleStatusRows)
+        {
+            ModuleStatus status;
+            try { status = row.Read(); }
+            catch (Exception ex)
+            {
+                // A module's status read must not break the whole Status tab refresh.
+                Log.Debug("SettingsForm", $"Status row '{row.Name}' failed: {ex.Message}");
+                status = new ModuleStatus("—", StatusLevel.Unknown);
+            }
+            label.Text = status.Text;
+            SetRowStatus(label, status.Level);
+        }
 
         _trackerLabel.Text = _trackers.Summarize();
         SetRowStatus(_trackerLabel, _trackers.OnlineCount switch
@@ -1838,6 +1853,18 @@ public sealed class SettingsForm : Form
         numeric.ValueChanged += (_, _) => onChange((int)numeric.Value);
         row.Controls.Add(numeric);
         return row;
+    }
+
+    /// <summary>A settings tab an optional module owns; the module builds its whole content.</summary>
+    private TabPage BuildModuleTab(ModuleSettingsTab moduleTab)
+    {
+        var tab = new TabPage(moduleTab.Title);
+        var content = moduleTab.Build(new ModuleSettingsHost(
+            SaveConfig: () => _config.Save(_configPath),
+            TextRow: (label, initial, onChange) => BuildTextRow(label, initial, onChange)));
+        content.Dock = DockStyle.Fill;
+        tab.Controls.Add(content);
+        return tab;
     }
 
     private static FlowLayoutPanel BuildTextRow(string label, string initial, Action<string> onChange)
@@ -2726,46 +2753,6 @@ public sealed class SettingsForm : Form
             ForeColor = SystemColors.GrayText,
             Margin = new Padding(3, 2, 3, 6),
         });
-
-        // --- Steam Frame floor fix (the FrameFloor part) -----------------------------------------
-        layout.Controls.Add(new Label
-        {
-            Text = "Steam Frame floor (OSC buttons)",
-            AutoSize = true,
-            Font = new Font(Font, FontStyle.Bold),
-            Margin = new Padding(3, 14, 3, 2),
-        });
-        layout.Controls.Add(new Label
-        {
-            Text = "Enable the \"FrameFloor\" part on the Frame profile (Headsets tab). Then an avatar "
-                   + "button sets the floor: lay a controller on the ground and press (probe), or stand "
-                   + "upright and press (uses your learned height). Nothing is automatic. Takes effect on restart.",
-            AutoSize = true,
-            MaximumSize = new Size(560, 0),
-            ForeColor = SystemColors.GrayText,
-            Margin = new Padding(3, 0, 3, 6),
-        });
-        layout.Controls.Add(BuildTextRow("Probe button parameter", _config.FrameFloor.ProbeParam,
-            v => { _config.FrameFloor.ProbeParam = v.Trim(); _config.Save(_configPath); }));
-        layout.Controls.Add(BuildTextRow("Standing button parameter", _config.FrameFloor.StandingParam,
-            v => { _config.FrameFloor.StandingParam = v.Trim(); _config.Save(_configPath); }));
-
-        var eyeRow = new FlowLayoutPanel { AutoSize = true };
-        eyeRow.Controls.Add(new Label { Text = "Learned eye-height:", AutoSize = true, Width = 170, Margin = new Padding(3, 6, 3, 3) });
-        var eyeLabel = new Label { AutoSize = true, Margin = new Padding(3, 6, 3, 3) };
-        void RefreshEyeHeight() => eyeLabel.Text = _config.FrameFloor.LearnedEyeHeightMeters > 0
-            ? _config.FrameFloor.LearnedEyeHeightMeters.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture) + " m"
-            : "(not set — do a floor probe)";
-        RefreshEyeHeight();
-        eyeRow.Controls.Add(eyeLabel);
-        var clearEye = new Button { Text = "Clear", AutoSize = true, Margin = new Padding(8, 2, 3, 3) };
-        clearEye.Click += (_, _) => { _config.FrameFloor.LearnedEyeHeightMeters = 0; _config.Save(_configPath); RefreshEyeHeight(); };
-        eyeRow.Controls.Add(clearEye);
-        layout.Controls.Add(eyeRow);
-
-        var floorChatbox = new CheckBox { Text = "Confirm floor changes in the VRChat chatbox", Checked = _config.FrameFloor.ChatboxFeedback, AutoSize = true, Margin = new Padding(3, 4, 3, 3) };
-        floorChatbox.CheckedChanged += (_, _) => { _config.FrameFloor.ChatboxFeedback = floorChatbox.Checked; _config.Save(_configPath); };
-        layout.Controls.Add(floorChatbox);
 
         _audioTab.Controls.Add(layout);
         RefreshAudioDevices();

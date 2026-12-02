@@ -50,39 +50,14 @@ static class Program
 #endif
         }
 
-        // Floor-measure child mode: read device poses in raw tracking space, commit the Steam Frame
-        // chaperone floor at a measured height, print one JSON result, exit. Out-of-process for the
-        // same reason as --dump-battery — the OpenVR commit interop must not take the tray down — and
-        // like it, runs BEFORE the single-instance mutex (short-lived helper, not a second tray).
-        if (args.Length > 0 && args[0] == "--floor-measure")
+        // Module child modes (e.g. the Steam Frame's --floor-measure and --playspace-mover): short-lived
+        // or supervised helpers that do OpenVR work out-of-process for the same reason as
+        // --dump-battery — that interop must not take the tray down. Like it, they run BEFORE the
+        // single-instance mutex: each is a helper the tray starts, not a second tray. A mode whose
+        // module is compiled out is simply not found here and falls through to a normal tray start.
+        if (args.Length > 0 && Modules.ModuleSystem.ModuleCatalog.FindChildMode(Modules.ModuleSystem.ModuleCatalog.All, args[0]) is { } runChildMode)
         {
-            var mode = args.Length > 1 && args[1].Equals("standing", StringComparison.OrdinalIgnoreCase)
-                ? Modules.Floor.FloorMeasureMode.Standing
-                : Modules.Floor.FloorMeasureMode.Probe;
-            var eye = args.Length > 2 && double.TryParse(args[2], System.Globalization.CultureInfo.InvariantCulture, out var e) ? e : 0;
-            var dll = args.Length > 3 ? args[3] : "";
-            Environment.Exit(Modules.Floor.FrameFloorMeasure.RunAsChildProcess(mode, eye, dll));
-            return;
-        }
-
-        // Playspace-mover child mode: a resident OpenVR loop that drags the Steam Frame playspace on
-        // both-trigger hold. Out-of-process for the same reason as --floor-measure (the OpenVR loop
-        // must not take the tray down), and like it, runs BEFORE the single-instance mutex — it is a
-        // helper the tray supervises, not a second tray. Args: <openVrApiDllPath> <speed> <intervalMs> <smoothing>.
-        if (args.Length > 0 && args[0] == "--playspace-mover")
-        {
-            var dll = args.Length > 1 ? args[1] : "";
-            var speed = args.Length > 2 && double.TryParse(args[2], System.Globalization.CultureInfo.InvariantCulture, out var s) ? s : 3.0;
-            var interval = args.Length > 3 && int.TryParse(args[3], System.Globalization.CultureInfo.InvariantCulture, out var iv) ? iv : 40;
-            var smoothing = args.Length > 4 && double.TryParse(args[4], System.Globalization.CultureInfo.InvariantCulture, out var sm) ? sm : 0.35;
-            var lockParam = args.Length > 5 ? args[5] : "";
-            var oscPort = args.Length > 6 && int.TryParse(args[6], System.Globalization.CultureInfo.InvariantCulture, out var op) ? op : 9000;
-            var floorY = args.Length > 7 && double.TryParse(args[7], System.Globalization.CultureInfo.InvariantCulture, out var fy) ? fy : -1.65;
-            var notify = args.Length <= 8 || args[8] != "0";   // default on; "0" disables
-            var ghostOn = args.Length > 9 && args[9] == "1";   // default off; "1" enables
-            var ghostParam = args.Length > 10 ? args[10] : "Ghost";
-            var ghostRamp = args.Length > 11 && double.TryParse(args[11], System.Globalization.CultureInfo.InvariantCulture, out var gr) ? gr : 0.25;
-            Environment.Exit(Modules.Frame.FramePlayspaceMover.RunAsChildProcess(dll, speed, interval, smoothing, lockParam, oscPort, floorY, notify, ghostOn, ghostParam, ghostRamp));
+            Environment.Exit(runChildMode(args));
             return;
         }
 
