@@ -50,11 +50,16 @@ public class SessionOrchestratorFlowTests
                     UriLaunches.Add(uri);
                     if (uri.Contains(Config.Paths.VrChatSteamAppId)) Launcher.Running.Add("VRChat");
                 },
-                openXr: OpenXr);
+                openXr: OpenXr,
+                kindSupported: KindSupported);
 
             orch.StateChanged += (_, s) => States.Add(s);
             return orch;
         }
+
+        /// <summary>Null = the build's real answer (ModuleCatalog). A test exercising a non-VD flow
+        /// without its module sets this so the core flow runs regardless of what is compiled in.</summary>
+        public Func<HeadsetSessionKind, bool>? KindSupported;
     }
 
     [Fact]
@@ -235,6 +240,7 @@ public class SessionOrchestratorFlowTests
             SessionKindName = nameof(HeadsetSessionKind.SteamLink),
             OpenXrRuntime = @"C:\RT\steamxr_win64.json",
         });
+        c.KindSupported = _ => true;
         var orch = c.Build();
         await orch.RunSessionStartAsync("frame");
 

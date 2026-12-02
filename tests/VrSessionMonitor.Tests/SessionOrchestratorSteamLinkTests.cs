@@ -41,7 +41,7 @@ public class SessionOrchestratorSteamLinkTests
                 launcher: Launcher, clock: () => Now, streamWaiter: _ => Task.FromResult(true),
                 preflightOverride: () => Task.CompletedTask,
                 launchUri: u => { Uris.Add(u); if (u.EndsWith("/250820")) Launcher.Running.Add("vrserver"); },
-                ssh: Ssh, hotspotKeeper: Keeper);
+                phases: FrameSessionPhases.Create(Ssh, Keeper), kindSupported: _ => true);
         }
     }
 

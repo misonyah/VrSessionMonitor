@@ -4,7 +4,7 @@ using System.Net.NetworkInformation;
 using Stateless;
 using VrSessionMonitor.Config;
 using VrSessionMonitor.Logging;
-using VrSessionMonitor.Modules.Frame;
+using VrSessionMonitor.Modules.ModuleSystem;
 using VrSessionMonitor.Modules.OpenXr;
 
 namespace VrSessionMonitor.Modules;
@@ -48,8 +48,10 @@ public sealed class SessionOrchestrator
     private readonly SemaphoreSlim _runGate = new(1, 1);
 
     private const string SteamVrAppId = "250820";
-    private readonly ISshRunner _ssh;
-    private readonly IHotspotKeeper _hotspotKeeper;
+    /// <summary>Module-contributed session phases, in registration order (see ISessionPhase).</summary>
+    private readonly IReadOnlyList<ISessionPhase> _phases;
+    /// <summary>Whether a headset session kind can run in this build (a module provides it).</summary>
+    private readonly Func<HeadsetSessionKind, bool> _kindSupported;
     private readonly IOpenXrRuntimeStore? _openXr;
     private string _activeHeadsetId = "";
 
@@ -84,15 +86,19 @@ public sealed class SessionOrchestrator
     /// the actionable ones) — consumers decide what's worth surfacing (see TrayApplicationContext,
     /// which balloon-notifies only for PossiblyOutdated results).</summary>
     public event EventHandler<List<UpdateFinding>>? UpdateFindingsAvailable;
+    /// <summary>Raised instead of running a session when the active profile's headset kind is provided
+    /// by no module compiled into this build. The session never falls back to another kind's flow.</summary>
+    public event EventHandler<string>? HeadsetNotSupported;
 
     public SessionOrchestrator(
         MonitorConfig config, SlimeVrTrackerMonitor trackers, UpdateChecker updateChecker, AdbController adb,
         IProcessLauncher? launcher = null, Func<DateTime>? clock = null,
         Func<TimeSpan, Task<bool>>? streamWaiter = null, Func<Task>? preflightOverride = null,
         Action<string>? launchUri = null,
-        ISshRunner? ssh = null, IHotspotKeeper? hotspotKeeper = null,
         SteamUriLauncher? steamUri = null,
-        IOpenXrRuntimeStore? openXr = null)
+        IOpenXrRuntimeStore? openXr = null,
+        IEnumerable<ISessionPhase>? phases = null,
+        Func<HeadsetSessionKind, bool>? kindSupported = null)
     {
         _config = config;
         _trackers = trackers;
@@ -107,8 +113,8 @@ public sealed class SessionOrchestrator
         // reading this machine's real Steam login state.
         _steamUri = steamUri ?? new SteamUriLauncher(
             launchUri is null ? SteamClient.IsLoggedIn : () => true, _launchUri, _launcher.IsRunning);
-        _ssh = ssh ?? new SshRunner();
-        _hotspotKeeper = hotspotKeeper ?? new HotspotKeeperClient();
+        _phases = phases?.ToList() ?? new List<ISessionPhase>();
+        _kindSupported = kindSupported ?? (k => ModuleCatalog.SupportsSessionKind(ModuleCatalog.All, k));
         _openXr = openXr;
 
         _sm.OnTransitioned(t =>
@@ -204,9 +210,19 @@ public sealed class SessionOrchestrator
             var profile = HeadsetProfiles.Find(_config, string.IsNullOrEmpty(headsetId) ? _activeHeadsetId : headsetId)
                           ?? HeadsetProfiles.Effective(_config)[0];
             _activeHeadsetId = profile.Id;
+            if (profile.SessionKind != HeadsetSessionKind.VirtualDesktop && !_kindSupported(profile.SessionKind))
+            {
+                // A profile for a headset whose module is compiled out: run nothing headset-specific,
+                // and never fall back to another kind's flow (that would launch VD Streamer/VRChat for
+                // a headset that uses neither).
+                var message = $"{profile.DisplayName}: support for this headset is not included in this build.";
+                Log.Warn("Orchestrator", message);
+                HeadsetNotSupported?.Invoke(this, message);
+                return;   // finally{} still releases the gate
+            }
             if (profile.SessionKind == HeadsetSessionKind.SteamLink)
             {
-                await RunSteamLinkFlowAsync(profile).ConfigureAwait(false);
+                await RunModuleSessionFlowAsync(profile).ConfigureAwait(false);
                 return;   // finally{} still releases the gate
             }
 
@@ -364,12 +380,12 @@ public sealed class SessionOrchestrator
         }
     }
 
-    /// <summary>Steam Frame: Steam Link replaces Virtual Desktop and the user picks the game in the
-    /// headset, so: headset-side commands → keeper → SteamVR (only if not already up — "connect to PC"
-    /// in the headset starts it itself) → SlimeVR → overlay. Headset commands run first so settings
-    /// they push (e.g. the Babble eye-only enforcement) are in place before SteamVR loads its drivers.
-    /// Never launches VRChat.</summary>
-    private async Task RunSteamLinkFlowAsync(HeadsetProfile profile)
+    /// <summary>A module-provided session kind (today: the Steam Frame on Steam Link, where the user
+    /// picks the game in the headset): the modules' headset-link phases → SteamVR (only if not
+    /// already up — "connect to PC" in the headset starts it itself) → SlimeVR → overlay. The
+    /// headset-link phases run first so settings they push (e.g. the Frame's Babble eye-only
+    /// enforcement) are in place before SteamVR loads its drivers. Never launches VRChat.</summary>
+    private async Task RunModuleSessionFlowAsync(HeadsetProfile profile)
     {
         await FireAsync(SessionTrigger.StartSession);
         Log.Info("Orchestrator", $"=== {profile.DisplayName} online — SteamLink session flow ===");
@@ -388,20 +404,10 @@ public sealed class SessionOrchestrator
             return;
         }
 
-        // Headset-side commands run first — before SteamVR/overlay — so settings they push (e.g. the
-        // Babble eye-only enforcement) are already on the headset before its SteamVR loads drivers.
-        await RunHeadsetCommandsAsync(profile).ConfigureAwait(false);
-
-        if (profile.Part(HeadsetPartNames.HotspotKeeper) && !string.IsNullOrWhiteSpace(profile.HotspotKeeperTask))
-        {
-            try
-            {
-                await _hotspotKeeper.TriggerAndWaitAsync(profile.HotspotKeeperTask, TimeSpan.FromSeconds(60)).ConfigureAwait(false);
-                if (!string.IsNullOrWhiteSpace(profile.HotspotKeeperLog))
-                    Log.Info("Orchestrator", $"Hotspot keeper: {_hotspotKeeper.ReadStatus(profile.HotspotKeeperLog)}");
-            }
-            catch (Exception ex) { Log.Warn("Orchestrator", $"Hotspot keeper step failed, continuing: {ex.Message}"); }
-        }
+        // Module headset-link phases run first — before SteamVR/overlay — so settings they push are
+        // already on the headset before its SteamVR loads drivers. One failing phase is logged and
+        // the rest of the session still starts.
+        await RunPhasesAsync(SessionPhaseSlot.HeadsetLink, profile).ConfigureAwait(false);
 
         if (!_launcher.IsRunning("vrserver"))
         {
@@ -438,14 +444,21 @@ public sealed class SessionOrchestrator
         }
     }
 
-    private async Task RunHeadsetCommandsAsync(HeadsetProfile profile)
+    /// <summary>Runs every module phase in <paramref name="slot"/> that applies to the profile, in
+    /// registration order. A throwing phase is logged and skipped; the session carries on.</summary>
+    private async Task RunPhasesAsync(SessionPhaseSlot slot, HeadsetProfile profile)
     {
-        if (string.IsNullOrWhiteSpace(profile.SshHost)) return;
-        foreach (var cmd in profile.HeadsetCommands.Where(c => c.Enabled && !string.IsNullOrWhiteSpace(c.Command)))
+        foreach (var phase in _phases)
         {
-            var r = await _ssh.RunAsync(profile.SshHost, cmd.Command, TimeSpan.FromSeconds(30)).ConfigureAwait(false);
-            if (r.ExitCode == 0) Log.Info("Orchestrator", $"Headset command '{cmd.Name}' OK.");
-            else Log.Warn("Orchestrator", $"Headset command '{cmd.Name}' failed (exit {r.ExitCode}{(r.TimedOut ? ", timed out" : "")}): {r.StdErr.Trim()}");
+            if (phase.Slot != slot || !phase.AppliesTo(profile)) continue;
+            try
+            {
+                await phase.RunAsync(profile).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                Log.Warn("Orchestrator", $"Session phase '{phase.Name}' failed, continuing: {ex.Message}");
+            }
         }
     }
 
