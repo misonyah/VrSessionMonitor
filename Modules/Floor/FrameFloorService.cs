@@ -1,6 +1,7 @@
 using System.Globalization;
 using VrSessionMonitor.Config;
 using VrSessionMonitor.Logging;
+using VrSessionMonitor.Modules.ModuleSystem;
 
 namespace VrSessionMonitor.Modules.Floor;
 
@@ -8,12 +9,6 @@ namespace VrSessionMonitor.Modules.Floor;
 public interface IFloorMeasureRunner
 {
     FloorMeasureResult Measure(FloorMeasureMode mode, double storedEyeHeight);
-}
-
-/// <summary>Sends a VRChat in-headset chatbox line.</summary>
-public interface IChatbox
-{
-    void Send(string text);
 }
 
 /// <summary>

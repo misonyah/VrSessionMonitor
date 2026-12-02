@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using VrSessionMonitor.Config;
 using VrSessionMonitor.Modules.Floor;
+using VrSessionMonitor.Modules.ModuleSystem;
 using Xunit;
 
 namespace VrSessionMonitor.Tests;

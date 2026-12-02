@@ -397,7 +397,7 @@ public sealed class TrayApplicationContext : ApplicationContext
                     _config,
                     () => HeadsetProfiles.Find(_config, _orchestrator.ActiveHeadsetId),
                     new Modules.Floor.ChildProcessFloorMeasureRunner(_config),
-                    new Modules.Floor.OscChatbox(),
+                    new Modules.OscChatbox(),
                     () => _config.Save(_configPath));
                 _oscListener.ParameterReceived += _frameFloor.OnParameter;
             }

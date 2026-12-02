@@ -2,8 +2,9 @@
 using System.Net;
 using LucHeart.CoreOSC;
 using VrSessionMonitor.Logging;
+using VrSessionMonitor.Modules.ModuleSystem;
 
-namespace VrSessionMonitor.Modules.Floor;
+namespace VrSessionMonitor.Modules;
 
 /// <summary>Sends a VRChat chatbox line over OSC: <c>/chatbox/input [text, true, false]</c>
 /// (show immediately, no notification sound) to VRChat's conventional receive port 9000, the same

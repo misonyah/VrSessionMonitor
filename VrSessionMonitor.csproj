@@ -44,6 +44,12 @@
          gated. Override with `dotnet build -p:IncludeProcThawMcp=false` to compile it out.
          See docs/superpowers/VrSessionMonitor/specs/2026-11-18-proc-thaw-mcp-design.md. -->
     <IncludeProcThawMcp Condition="'$(IncludeProcThawMcp)'==''">true</IncludeProcThawMcp>
+
+    <!-- Gates the Steam Frame module: Modules/Frame and Modules/Floor (Steam Link session steps, link
+         monitor, hotspot keeper, playspace mover, floor fix, the vendored OpenVR binding). Registered
+         in Modules/ModuleSystem/ModuleCatalog.cs, the only source file that tests INCLUDE_FRAME.
+         See docs/superpowers/VrSessionMonitor/specs/2026-12-02-optional-modules-design.md. -->
+    <IncludeFrame Condition="'$(IncludeFrame)'==''">true</IncludeFrame>
   </PropertyGroup>
 
   <PropertyGroup Condition="'$(IncludeOsc)'=='true'">
@@ -56,6 +62,10 @@
 
   <PropertyGroup Condition="'$(IncludeProcThawMcp)'=='true'">
     <DefineConstants>$(DefineConstants);INCLUDE_PROC_THAW_MCP</DefineConstants>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(IncludeFrame)'=='true'">
+    <DefineConstants>$(DefineConstants);INCLUDE_FRAME</DefineConstants>
   </PropertyGroup>
 
   <!-- UseWPF changes the SDK's default implicit-usings set (its template doesn't include
