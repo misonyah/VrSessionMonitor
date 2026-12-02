@@ -12,7 +12,7 @@ public class HeadsetMonitorProfilesTests
     {
         var c = new MonitorConfig();
         c.Network.HeadsetIp = "10.0.0.5";
-        HeadsetProfiles.SeedDefaults(c);              // quest2 -> 10.0.0.5, frame -> "frame"
+        HeadsetProfiles.SeedDefaults(c, _ => true);              // quest2 -> 10.0.0.5, frame -> "frame"
         c.Polling.HeadsetOfflineDebounceFailures = 1;
         tweak?.Invoke(c);
         var up = new HashSet<string>();

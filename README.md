@@ -188,9 +188,15 @@ It's gated twice, and both gates have to be open for anything to happen:
   it's false nothing connects, polls, or advertises itself, even in a build that includes the
   feature. The setup flow below sets this to `true` for you.
 
-Run `pwsh scripts/build-module-matrix.ps1` after touching any `#if INCLUDE_*` code: it builds
-the app once with each `Include*` switch turned off and fails if any of those builds no longer
-compiles (a normal build only ever exercises the "on" side).
+The same kind of compile-time switch exists for hardware-specific support. **`IncludeFrame`** (on by
+default; `dotnet build -p:IncludeFrame=false`) compiles out the Steam Frame support: the Steam Link
+session steps, the link monitor, the hotspot keeper, the playspace mover, the floor fix and the
+vendored OpenVR binding. A Frame profile in such a build shows "support for this headset is not
+included in this build" instead of starting a session, and its settings stay in `appsettings.json`.
+
+Run `pwsh scripts/build-module-matrix.ps1` after touching any module or `#if INCLUDE_*` code: it
+builds the app and runs the tests once with each `Include*` switch turned off, and fails if any of
+those builds or test runs breaks (a normal build only ever exercises the "on" side).
 
 **Caveat before changing the compile flag on an existing install:** `MonitorConfig.Save()` does a
 full-object rewrite, and a build made with `-p:IncludeHomeAssistant=false` has no `HomeAssistant`

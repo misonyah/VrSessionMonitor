@@ -9,7 +9,7 @@ public class OpenXrRuntimePrefillTests
     private static MonitorConfig ConfigWithBuiltins()
     {
         var c = new MonitorConfig();
-        HeadsetProfiles.SeedDefaults(c); // quest2 = VirtualDesktop, frame = SteamLink, both OpenXrRuntime=""
+        HeadsetProfiles.SeedDefaults(c, _ => true); // quest2 = VirtualDesktop, frame = SteamLink, both OpenXrRuntime=""
         return c;
     }
 

@@ -8,7 +8,14 @@
          Desktop framework refs here too, even though these tests instantiate no UI. -->
     <UseWindowsForms>true</UseWindowsForms>
     <IsPackable>false</IsPackable>
+    <!-- Mirrors the app's module switches: a module's tests live under Modules/<Module>/ and are
+         compiled out with it. A -p: on the command line reaches both projects. -->
+    <IncludeFrame Condition="'$(IncludeFrame)'==''">true</IncludeFrame>
   </PropertyGroup>
+
+  <ItemGroup Condition="'$(IncludeFrame)'!='true'">
+    <Compile Remove="Modules\Frame\**" />
+  </ItemGroup>
 
   <ItemGroup>
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.12.0" />

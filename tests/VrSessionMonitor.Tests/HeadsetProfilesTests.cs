@@ -25,7 +25,7 @@ public class HeadsetProfilesTests
     public void Seeded_frame_has_floor_part_and_quest_does_not()
     {
         var c = new MonitorConfig();
-        HeadsetProfiles.SeedDefaults(c);
+        HeadsetProfiles.SeedDefaults(c, _ => true);
         Assert.True(HeadsetProfiles.Find(c, HeadsetProfiles.FrameId)!.Part(HeadsetPartNames.FrameFloor));
         Assert.False(HeadsetProfiles.Find(c, HeadsetProfiles.QuestId)!.Part(HeadsetPartNames.FrameFloor));
     }
@@ -35,7 +35,7 @@ public class HeadsetProfilesTests
     {
         var c = new MonitorConfig();
         c.Network.HeadsetIp = "10.0.0.5";
-        HeadsetProfiles.SeedDefaults(c);
+        HeadsetProfiles.SeedDefaults(c, _ => true);
         Assert.Equal(new[] { "quest2", "frame" }, c.Headsets.Select(h => h.Id));
         var frame = c.Headsets[1];
         Assert.Equal(HeadsetSessionKind.SteamLink, frame.SessionKind);
@@ -44,7 +44,7 @@ public class HeadsetProfilesTests
 
         // User deletes the Frame profile -> must not come back
         c.Headsets.RemoveAt(1);
-        HeadsetProfiles.SeedDefaults(c);
+        HeadsetProfiles.SeedDefaults(c, _ => true);
         Assert.Equal(new[] { "quest2" }, c.Headsets.Select(h => h.Id));
     }
 
@@ -52,7 +52,7 @@ public class HeadsetProfilesTests
     public void FrameDefault_seeds_babble_both_tracking_command()
     {
         var c = new MonitorConfig();
-        HeadsetProfiles.SeedDefaults(c);
+        HeadsetProfiles.SeedDefaults(c, _ => true);
         var frame = HeadsetProfiles.Find(c, "frame")!;
         var cmd = Assert.Single(frame.HeadsetCommands);
         Assert.True(cmd.Enabled);
@@ -66,7 +66,7 @@ public class HeadsetProfilesTests
     {
         var c = new MonitorConfig();
         c.Network.HeadsetIp = "10.0.0.5";
-        HeadsetProfiles.SeedDefaults(c);
+        HeadsetProfiles.SeedDefaults(c, _ => true);
         c.Network.HeadsetIp = "10.0.0.9";           // Settings tab / auto-detect writes the old field
         c.Network.HeadsetIpSecondary = "192.168.137.20";
         HeadsetProfiles.SyncQuestFromNetwork(c);
@@ -86,7 +86,7 @@ public class HeadsetProfilesTests
     public void Find_is_case_insensitive_and_null_safe()
     {
         var c = new MonitorConfig();
-        HeadsetProfiles.SeedDefaults(c);
+        HeadsetProfiles.SeedDefaults(c, _ => true);
         Assert.Equal("frame", HeadsetProfiles.Find(c, "FRAME")!.Id);
         Assert.Null(HeadsetProfiles.Find(c, null));
         Assert.Null(HeadsetProfiles.Find(c, "nope"));
@@ -99,6 +99,7 @@ public class HeadsetProfilesTests
         try
         {
             var c = MonitorConfig.CreateDefault();
+            HeadsetProfiles.SeedDefaults(c, _ => true);   // the Frame profile too, whatever modules this build has
             c.PinnedHeadset = "frame";
             c.Headsets[1].HeadsetCommands.Clear();   // drop the seeded Babble eye-only command for this round-trip check
             c.Headsets[1].HeadsetCommands.Add(new HeadsetCommand { Name = "t", Command = "true" });
@@ -121,6 +122,7 @@ public class HeadsetProfilesTests
         try
         {
             var c = MonitorConfig.CreateDefault();
+            HeadsetProfiles.SeedDefaults(c, _ => true);   // the Frame profile too, whatever modules this build has
             c.Save(path);
             System.Threading.Tasks.Parallel.For(0, 64, new System.Threading.Tasks.ParallelOptions { MaxDegreeOfParallelism = 8 }, _ => c.Save(path));
             Assert.Equal(2, MonitorConfig.LoadOrCreateDefault(path).Headsets.Count);
@@ -169,7 +171,7 @@ public class HeadsetProfilesTests
     public void Seeded_frame_keeps_mic_unmuted_and_quest_does_not()
     {
         var c = new MonitorConfig();
-        HeadsetProfiles.SeedDefaults(c);
+        HeadsetProfiles.SeedDefaults(c, _ => true);
         Assert.True(HeadsetProfiles.Find(c, HeadsetProfiles.FrameId)!.Part(HeadsetPartNames.KeepHeadsetMicUnmuted));
         Assert.False(HeadsetProfiles.Find(c, HeadsetProfiles.QuestId)!.Part(HeadsetPartNames.KeepHeadsetMicUnmuted));
     }

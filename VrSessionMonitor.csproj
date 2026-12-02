@@ -112,9 +112,17 @@
     <None Remove="tests/**/*" />
   </ItemGroup>
 
+  <!-- The Steam Frame module's folders compile out as a whole when IncludeFrame is off; nothing
+       outside them names a Frame type (only ModuleCatalog.cs tests INCLUDE_FRAME to register it). -->
+  <ItemGroup Condition="'$(IncludeFrame)'!='true'">
+    <Compile Remove="Modules\Frame\**" />
+    <Compile Remove="Modules\Floor\**" />
+    <None Remove="Modules\Frame\**" />
+  </ItemGroup>
+
   <!-- The playspace-mover child registers this SteamVR Input action manifest + default binding so
        the Frame back buttons drive the move; ship them next to the exe at PlayspaceMoverActions/. -->
-  <ItemGroup>
+  <ItemGroup Condition="'$(IncludeFrame)'=='true'">
     <None Update="Modules\Frame\PlayspaceMoverActions\*.json">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
       <Link>PlayspaceMoverActions\%(Filename)%(Extension)</Link>

@@ -46,7 +46,7 @@ public class SessionPipelineTests
             Config.Polling.ProcessLaunchTimeoutMs = 50;
             Config.Polling.ProcessPollIntervalMs = 10;
             Config.SessionFlow.SlimeVrLaunchDelayMs = 0;
-            HeadsetProfiles.SeedDefaults(Config);
+            HeadsetProfiles.SeedDefaults(Config, _ => true);
             return new SessionOrchestrator(Config, new SlimeVrTrackerMonitor(Config), new UpdateChecker(Config), new AdbController(Config),
                 launcher: Launcher, clock: () => Now, streamWaiter: _ => Task.FromResult(true),
                 preflightOverride: () => Task.CompletedTask,

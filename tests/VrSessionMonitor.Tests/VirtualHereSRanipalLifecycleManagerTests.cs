@@ -190,7 +190,7 @@ public class VirtualHereSRanipalLifecycleManagerTests
     public void Presence_ignores_online_frame_without_virtualhere_part()
     {
         var config = new MonitorConfig();
-        HeadsetProfiles.SeedDefaults(config);
+        HeadsetProfiles.SeedDefaults(config, _ => true);
         var headset = new FakeHeadsetMonitor { ActiveHeadsetId = "frame" };
         headset.SetOnline(true);
         Assert.False(VirtualHereSRanipalLifecycleManager.HeadsetWantsVirtualHere(config, headset));
@@ -200,7 +200,7 @@ public class VirtualHereSRanipalLifecycleManagerTests
     public void Presence_true_for_online_quest()
     {
         var config = new MonitorConfig();
-        HeadsetProfiles.SeedDefaults(config);
+        HeadsetProfiles.SeedDefaults(config, _ => true);
         var headset = new FakeHeadsetMonitor { ActiveHeadsetId = "quest2" };
         headset.SetOnline(true);
         Assert.True(VirtualHereSRanipalLifecycleManager.HeadsetWantsVirtualHere(config, headset));
