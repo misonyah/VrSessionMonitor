@@ -1,5 +1,6 @@
 using System.Text.Json.Serialization;
 using Microsoft.Extensions.Configuration;
+using VrSessionMonitor.Modules.ModuleSystem;
 
 namespace VrSessionMonitor.Config;
 
@@ -41,6 +42,22 @@ public static class HeadsetPartNames
     /// muted and spuriously re-mute themselves. Seeded on only for the Frame; it means that one device
     /// won't stay user-muted while active — mute in-app, or turn the part off, instead.</summary>
     public const string KeepHeadsetMicUnmuted = "KeepHeadsetMicUnmuted";
+
+    /// <summary>Parts whose behaviour lives entirely in one optional module, keyed to that module's
+    /// id. Kept in core (not on the module) because a build WITHOUT the module still has to know the
+    /// part is the module's, to hide its checkbox. Parts consumed elsewhere stay unowned even when
+    /// seeded only on one headset (RemoteFaceTracking → VRCFaceTracking, KeepHeadsetMicUnmuted → audio).</summary>
+    private static readonly Dictionary<string, string> Owners = new(StringComparer.OrdinalIgnoreCase)
+    {
+        [HotspotKeeper] = HeadsetProfiles.FrameId,
+        [LinkStatus] = HeadsetProfiles.FrameId,
+        [FrameFloor] = HeadsetProfiles.FrameId,
+        [FramePlayspaceMover] = HeadsetProfiles.FrameId,
+    };
+
+    /// <summary>The id of the optional module that owns this part, or null when core (or a module
+    /// other than the one that seeds it) reads it.</summary>
+    public static string? OwningModule(string part) => Owners.TryGetValue(part, out var owner) ? owner : null;
 }
 
 /// <summary>One headset the user owns. The active one decides the session flow and which
@@ -103,11 +120,17 @@ public static class HeadsetProfiles
     public static bool IsDetectable(HeadsetProfile p) => p.DetectHosts.Any(h => !string.IsNullOrWhiteSpace(h));
 
     /// <summary>Adds the built-in profiles not yet offered to this install (ledger: SeededHeadsetIds),
-    /// so a profile the user deleted is not re-added. Same pattern as ManagedAppDefaults.</summary>
-    public static void SeedDefaults(MonitorConfig c)
+    /// so a profile the user deleted is not re-added. Same pattern as ManagedAppDefaults.
+    ///
+    /// A profile whose session kind this build cannot run (its module is compiled out) is skipped
+    /// AND not recorded as offered, so a later build that includes the module still seeds it.
+    /// <paramref name="kindSupported"/> defaults to the compiled-in module set.</summary>
+    public static void SeedDefaults(MonitorConfig c, Func<HeadsetSessionKind, bool>? kindSupported = null)
     {
+        kindSupported ??= k => ModuleCatalog.SupportsSessionKind(ModuleCatalog.All, k);
         foreach (var p in new[] { QuestFromLegacy(c), FrameDefault() })
         {
+            if (!kindSupported(p.SessionKind)) continue;
             if (c.SeededHeadsetIds.Contains(p.Id, StringComparer.OrdinalIgnoreCase)) continue;
             c.SeededHeadsetIds.Add(p.Id);
             if (!c.Headsets.Any(h => string.Equals(h.Id, p.Id, StringComparison.OrdinalIgnoreCase)))

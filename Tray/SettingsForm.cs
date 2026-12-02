@@ -1461,6 +1461,9 @@ public sealed class SettingsForm : Form
                     v => { pr.DetectHosts = v.Split(',').Select(h => h.Trim()).Where(h => h.Length > 0).ToList(); _config.Save(_configPath); }));
             foreach (var key in pr.Parts.Keys.ToList())
             {
+                // A part only a compiled-out module reads would be a checkbox that does nothing; its
+                // value stays in the config untouched for a build that includes the module.
+                if (!ModuleCatalog.IsPartAvailable(ModuleCatalog.All, key)) continue;
                 var k = key;
                 headsetsLayout.Controls.Add(BuildCheckbox(k, pr.Parts[k], v => { pr.Parts[k] = v; _config.Save(_configPath); }));
             }

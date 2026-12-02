@@ -33,4 +33,10 @@ public static class ModuleCatalog
     /// until the Quest module exists, so it is always supported.</summary>
     public static bool SupportsSessionKind(IEnumerable<IVrsmModule> modules, HeadsetSessionKind kind) =>
         kind == HeadsetSessionKind.VirtualDesktop || modules.Any(m => m.SessionKinds.Contains(kind));
+
+    /// <summary>Whether a headset part does anything in this build: core-owned parts always do; a
+    /// module-owned part only when that module is compiled in (see HeadsetPartNames.OwningModule).</summary>
+    public static bool IsPartAvailable(IEnumerable<IVrsmModule> modules, string part) =>
+        HeadsetPartNames.OwningModule(part) is not { } owner
+        || modules.Any(m => string.Equals(m.Id, owner, StringComparison.OrdinalIgnoreCase));
 }
