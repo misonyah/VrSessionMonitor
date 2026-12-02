@@ -306,11 +306,13 @@ public sealed class TrayApplicationContext : ApplicationContext
             SaveConfig: () => _config.Save(_configPath),
             Headset: _headset,
             SteamVrServerRunning: () => _steamVr.Current.VrServerRunning,
-            OnSteamVrFullyRunningChanged: handler => _steamVr.FullyRunningChanged += handler,
+            // Guarded: SteamVrMonitor raises this inside its polling loop, where a throwing module
+            // handler would skip the core handlers after it and end the loop for the session.
+            OnSteamVrFullyRunningChanged: handler => _steamVr.FullyRunningChanged += ModuleHost.Guard("SteamVR", handler),
             ActiveSessionProfile: activeProfile,
             Chatbox: chatbox,
             Notify: msg => SteamVrNotifier.TryNotify(_config, msg));
-        _moduleContributions = ModuleCatalog.All.Select(m => m.Attach(moduleContext)).ToList();
+        _moduleContributions = ModuleHost.AttachAll(ModuleCatalog.All, moduleContext);
 
         _orchestrator = new SessionOrchestrator(_config, _trackers, _updateChecker, _adb, openXr: _openXrRuntimeStore,
             phases: _moduleContributions.SelectMany(c => c.SessionPhases));
@@ -372,7 +374,7 @@ public sealed class TrayApplicationContext : ApplicationContext
         // Optional modules' parameters (e.g. the Frame floor buttons) ride the same listener. They must
         // be in the set at construction (the listener freezes its parameter set there), so enabling a
         // module part that adds parameters takes effect on restart.
-        var moduleParameters = ModuleCatalog.All.SelectMany(m => m.OscParameters(_config)).ToList();
+        var moduleParameters = ModuleHost.CollectOscParameters(ModuleCatalog.All, _config);
         oscParameters.AddRange(moduleParameters);
         var moduleOscHandlers = _moduleContributions.SelectMany(c => c.OscHandlers).ToList();
         if (oscParameters.Count > 0 || wantAvatar || moduleOscHandlers.Count > 0)
@@ -896,10 +898,12 @@ public sealed class TrayApplicationContext : ApplicationContext
         Log.Info("Tray", "Exit requested.");
         _notifyIcon.Visible = false;
         _settingsForm.Dispose();
-        ModuleHost.DisposeAll(_moduleContributions.SelectMany(c => c.Services));
         _headset.Dispose();
         _trackers.Dispose();
         _steamVr.Dispose();
+        // After SteamVR monitoring stops, so no SteamVR event can reach a module service (e.g. start a
+        // playspace-mover child) once it has been disposed.
+        ModuleHost.DisposeAll(_moduleContributions.SelectMany(c => c.Services));
         _vrChat.Dispose();
         _faceTracking.Dispose();
         _eyeTracking.Dispose();

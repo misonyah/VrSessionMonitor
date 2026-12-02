@@ -27,6 +27,21 @@ public class FramePlayspaceMoverSupervisorTests
     }
 
     [Fact]
+    public void A_disposed_supervisor_ignores_steamvr_starting()
+    {
+        // The tray disposes module services while SteamVR monitoring may still raise events; a child
+        // started after Dispose would never be killed and would fight the next tray's mover.
+        var mover = new FakeMover();
+        var sup = new FramePlayspaceMoverSupervisor(() => FrameProfile(), mover);
+
+        sup.Dispose();
+        sup.OnSteamVrRunningChanged(true);
+
+        Assert.Equal(0, mover.Starts);
+        Assert.False(mover.IsRunning);
+    }
+
+    [Fact]
     public void Starts_the_child_when_steamvr_is_up_and_the_part_is_on()
     {
         var mover = new FakeMover();

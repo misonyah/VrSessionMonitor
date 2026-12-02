@@ -30,6 +30,9 @@ public sealed class FramePlayspaceMoverSupervisor : System.IDisposable
     private readonly System.Func<HeadsetProfile?> _activeProfile;
     private readonly IMoverProcess _mover;
     private readonly object _lock = new();
+    // Set by Dispose: SteamVR events may still arrive while the tray shuts down, and a child started
+    // then would never be killed (and would fight the next tray's mover).
+    private bool _disposed;
 
     public FramePlayspaceMoverSupervisor(System.Func<HeadsetProfile?> activeProfile, IMoverProcess mover)
     {
@@ -43,6 +46,7 @@ public sealed class FramePlayspaceMoverSupervisor : System.IDisposable
     {
         lock (_lock)
         {
+            if (_disposed) return;
             try
             {
                 var want = running && _activeProfile()?.Part(HeadsetPartNames.FramePlayspaceMover) == true;
@@ -68,6 +72,7 @@ public sealed class FramePlayspaceMoverSupervisor : System.IDisposable
     {
         lock (_lock)
         {
+            _disposed = true;
             try { if (_mover.IsRunning) _mover.Stop(); }
             catch (System.Exception ex) { Log.Debug("FrameMover", $"Dispose stop threw: {ex.Message}"); }
         }

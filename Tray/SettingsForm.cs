@@ -1862,9 +1862,20 @@ public sealed class SettingsForm : Form
     private TabPage BuildModuleTab(ModuleSettingsTab moduleTab)
     {
         var tab = new TabPage(moduleTab.Title);
-        var content = moduleTab.Build(new ModuleSettingsHost(
-            SaveConfig: () => _config.Save(_configPath),
-            TextRow: (label, initial, onChange) => BuildTextRow(label, initial, onChange)));
+        Control content;
+        try
+        {
+            content = moduleTab.Build(new ModuleSettingsHost(
+                SaveConfig: () => _config.Save(_configPath),
+                TextRow: (label, initial, onChange) => BuildTextRow(label, initial, onChange)));
+        }
+        catch (Exception ex)
+        {
+            // This runs inside the form's constructor: a module tab that fails to build must not
+            // take the whole settings window (and so the tray) down with it.
+            Log.Error("SettingsForm", $"Building the '{moduleTab.Title}' tab failed", ex);
+            content = new Label { Text = $"This tab could not be built: {ex.Message}", AutoSize = true, Padding = new Padding(10) };
+        }
         content.Dock = DockStyle.Fill;
         tab.Controls.Add(content);
         return tab;
