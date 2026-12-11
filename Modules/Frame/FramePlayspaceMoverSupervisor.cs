@@ -33,6 +33,7 @@ public sealed class FramePlayspaceMoverSupervisor : System.IDisposable
     // Set by Dispose: SteamVR events may still arrive while the tray shuts down, and a child started
     // then would never be killed (and would fight the next tray's mover).
     private bool _disposed;
+    private bool _steamVrRunning;
 
     public FramePlayspaceMoverSupervisor(System.Func<HeadsetProfile?> activeProfile, IMoverProcess mover)
     {
@@ -44,9 +45,19 @@ public sealed class FramePlayspaceMoverSupervisor : System.IDisposable
     /// stops it otherwise. Never throws — a supervisor fault must not break session handling.</summary>
     public void OnSteamVrRunningChanged(bool running)
     {
+        lock (_lock) _steamVrRunning = running;
+        Reevaluate();
+    }
+
+    /// <summary>Re-runs the decision with the last known SteamVR state. Call when the active headset
+    /// profile may have changed: when this app starts mid-session, SteamVR is seen running before
+    /// the headset has been identified, and without this the mover would never start.</summary>
+    public void Reevaluate()
+    {
         lock (_lock)
         {
             if (_disposed) return;
+            var running = _steamVrRunning;
             try
             {
                 var want = running && _activeProfile()?.Part(HeadsetPartNames.FramePlayspaceMover) == true;

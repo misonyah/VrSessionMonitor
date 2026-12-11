@@ -54,8 +54,13 @@ public sealed class FrameModule : IVrsmModule
         // SteamVR is up and the active profile wants it, stopping it when the session ends.
         if (WantsPart(context.Config, HeadsetPartNames.FramePlayspaceMover))
         {
-            var mover = new FramePlayspaceMoverSupervisor(context.ActiveSessionProfile, new ChildProcessMover(context.Config));
+            // Falls back to the headset that is answering pings: on a mid-session tray start the
+            // session profile is not known yet when SteamVR is first seen running.
+            var mover = new FramePlayspaceMoverSupervisor(
+                () => context.ActiveSessionProfile() ?? HeadsetProfiles.Find(context.Config, context.Headset.ActiveHeadsetId),
+                new ChildProcessMover(context.Config));
             context.OnSteamVrFullyRunningChanged(mover.OnSteamVrRunningChanged);
+            context.Headset.StateChanged += (_, _) => mover.Reevaluate();
             contributions.Services.Add(new DisposeOnlyService(mover));
         }
 

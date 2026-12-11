@@ -76,6 +76,35 @@ public class FramePlayspaceMoverSupervisorTests
     }
 
     [Fact]
+    public void Starts_once_the_profile_becomes_known_after_steamvr_was_already_up()
+    {
+        // Tray restarted mid-session: SteamVR is seen running on the first poll, before the headset
+        // ping has identified the Frame. The mover must start when the profile arrives, not never.
+        var mover = new FakeMover();
+        HeadsetProfile? profile = null;
+        var sup = new FramePlayspaceMoverSupervisor(() => profile, mover);
+
+        sup.OnSteamVrRunningChanged(true);
+        Assert.Equal(0, mover.Starts);
+
+        profile = FrameProfile();
+        sup.Reevaluate();
+
+        Assert.Equal(1, mover.Starts);
+    }
+
+    [Fact]
+    public void Reevaluate_does_not_start_the_child_while_steamvr_is_down()
+    {
+        var mover = new FakeMover();
+        var sup = new FramePlayspaceMoverSupervisor(() => FrameProfile(), mover);
+
+        sup.Reevaluate();
+
+        Assert.Equal(0, mover.Starts);
+    }
+
+    [Fact]
     public void Stops_the_child_when_steamvr_goes_away()
     {
         var mover = new FakeMover();

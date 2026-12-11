@@ -41,8 +41,20 @@ public static class FramePlayspaceMover
         try { TimeBeginPeriod(1); } catch { /* winmm unavailable: fall back to the coarse timer */ }
         var ms = Math.Clamp(intervalMs, 5, 250);
 
+        // Never drag alongside another playspace mover: both would answer the same grab and the
+        // playspace would jump between their poses. Held for the life of this process, on this thread.
+        var writer = new PlayspaceWriterLock();
+        if (!writer.TryAcquire(TimeSpan.Zero))
+        {
+            Log("WARNING: another playspace mover is already running (it holds the playspace-writer lock). "
+                + "Two movers make the playspace jump; waiting for it to exit before taking over.");
+            while (!writer.TryAcquire(TimeSpan.FromSeconds(5))) { }
+            Log("the other playspace mover exited; taking over.");
+        }
+
         while (true)
         {
+            GC.KeepAlive(writer);   // a collected mutex would silently release the lock
             if (!Connect()) { Thread.Sleep(5000); continue; }
             try { RunLoop((float)speed, ms, (float)smoothing, lockParam, oscPort, floorY, notify, ghostEnabled, ghostParam, ghostRampSeconds); }
             catch (Exception ex) { Log($"loop ended: {ex.Message}"); }
