@@ -88,7 +88,9 @@ public static class FramePlayspaceMover
         // action set at overlay-GLOBAL priority is read over the dashboard, which legacy input is not.
         ulong moveSet = 0, walkSet = 0, moveAction = 0, leftSrc = 0, rightSrc = 0;
         var manifest = Path.Combine(AppContext.BaseDirectory, "PlayspaceMoverActions", "actions.json");
-        var me = inp.SetActionManifestPath(manifest);
+        // Up to ~30 s: SteamVR's input system can still be starting when this child is launched.
+        var me = ActionManifestRegistration.Register(() => inp.SetActionManifestPath(manifest), Thread.Sleep,
+            maxAttempts: 30, delayMs: 1000);
         var e1 = inp.GetActionSetHandle("/actions/move", ref moveSet);
         var e2 = inp.GetActionHandle("/actions/move/in/Move", ref moveAction);
         inp.GetInputSourceHandle("/user/hand/left", ref leftSrc);
