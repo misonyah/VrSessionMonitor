@@ -14,10 +14,11 @@ namespace VrSessionMonitor.Modules.Frame;
 /// nothing depends on. The tray never links or initializes OpenVR for this; the supervisor
 /// (<see cref="FramePlayspaceMoverSupervisor"/>) starts and kills this child.
 ///
-/// Floor-agnostic: it only shifts the EXISTING standing pose (read, add delta, commit). Setting the
-/// floor HEIGHT is the separate FrameFloor feature's job; the two compose (floor with the avatar
-/// button, reposition with the triggers). There is no auto-recenter — standing still never snaps you
-/// back.
+/// Drags only shift the EXISTING standing pose (read, add delta, commit). Measuring the floor HEIGHT
+/// is the separate FrameFloor feature's job; the two compose (floor with the avatar button, reposition
+/// with the triggers). There is no auto-recenter — standing still never snaps you back. The one
+/// automatic write is the clean-floor heal when SteamVR reports a broken (Error) chaperone, which the
+/// Frame causes on every connect; see <see cref="FloorAutoHealPolicy"/>.
 /// </summary>
 public static class FramePlayspaceMover
 {
@@ -334,6 +335,13 @@ public static class FramePlayspaceMover
             }
         }
 
+        // Connect auto-heal: the Frame's driver mints a chaperone universe with no standing zero pose on
+        // every connect (CalibrationState Error_*, floor at eye level, room-setup nag). Polled about once
+        // a second; FloorAutoHealPolicy waits for tracking, skips mid-drag and backs off on rejection.
+        var chaperone = OpenVR.Chaperone;
+        var autoHeal = new FloorAutoHealPolicy();
+        var nextCalibrationCheck = 0.0;
+
         while (true)
         {
             Thread.Sleep(intervalMs);
@@ -391,6 +399,19 @@ public static class FramePlayspaceMover
                     var f = WorkingStanding();
                     Log($"locked T=[{f.m3:F3},{f.m7:F3},{f.m11:F3}]");
                     break;
+            }
+
+            if (chaperone is not null && now >= nextCalibrationCheck)
+            {
+                nextCalibrationCheck = now + 1.0;
+                var calibration = chaperone.GetCalibrationState();
+                var hmdValid = poses[OpenVR.k_unTrackedDeviceIndex_Hmd].bPoseIsValid;
+                if (autoHeal.Step(calibration, hmdValid, policy.Dragging, now))
+                {
+                    CommitFull(CleanFloor());
+                    Log($"auto-heal: calibration {calibration} → clean floor (Y={floorY}) → now {chaperone.GetCalibrationState()}");
+                    Notify("Frame mover: floor restored");
+                }
             }
 
             // Stick locomotion, only while anchored (otherwise the sticks belong to VRChat).
