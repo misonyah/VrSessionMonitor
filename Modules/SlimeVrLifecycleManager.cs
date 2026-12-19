@@ -10,12 +10,18 @@ namespace VrSessionMonitor.Modules;
 /// Vh/VRCFaceTracking managers, but this one ONLY stops: ensureRunning is a no-op, since launching
 /// SlimeVR stays owned by SessionOrchestrator.LaunchSlimeVrAsync. Presence (keep-running) is true
 /// while SteamVR is up OR the headset is online OR the trackers are still moving.
+///
+/// Nothing is decided during a short startup grace: when the tray restarts mid-session, the SteamVR
+/// and headset monitors have not polled yet, so every presence signal briefly reads false and would
+/// otherwise start a shutdown countdown on a session that is very much alive.
 /// </summary>
 public sealed class SlimeVrLifecycleManager : IDisposable
 {
     private readonly MonitorConfig _config;
     private readonly IProcessLauncher _launcher;
     private readonly PresenceLifecycleMachine _machine;
+    private readonly Func<DateTime> _clock;
+    private readonly DateTime _decideAfter;
     private CancellationTokenSource? _cts;
     private Task? _loopTask;
 
@@ -25,10 +31,13 @@ public sealed class SlimeVrLifecycleManager : IDisposable
         Func<bool> headsetOnline,
         Func<bool> trackersIdle,
         IProcessLauncher? launcher = null,
-        Func<DateTime>? clock = null)
+        Func<DateTime>? clock = null,
+        TimeSpan? startupGrace = null)
     {
         _config = config;
         _launcher = launcher ?? new ProcessLauncher();
+        _clock = clock ?? (() => DateTime.UtcNow);
+        _decideAfter = _clock() + (startupGrace ?? TimeSpan.FromSeconds(15));
 
         _machine = new PresenceLifecycleMachine(
             presenceSignal: () => steamVrRunning() || headsetOnline() || !trackersIdle(),
@@ -76,6 +85,7 @@ public sealed class SlimeVrLifecycleManager : IDisposable
     internal async Task TickForTestAsync()
     {
         if (!(_config.GetApp("slimevr")?.Enabled ?? _config.SlimeVrLifecycle.Enabled)) return;
+        if (_clock() < _decideAfter) return;   // presence monitors have not read yet
         await _machine.TickAsync().ConfigureAwait(false);
     }
 

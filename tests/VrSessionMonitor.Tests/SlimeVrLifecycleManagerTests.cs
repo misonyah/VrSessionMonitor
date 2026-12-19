@@ -16,12 +16,13 @@ public class SlimeVrLifecycleManagerTests
         public bool SteamVr, Headset, TrackersIdle;
         public DateTime Now = new(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
         public SlimeVrLifecycleManager Mgr = null!;
+        public TimeSpan StartupGrace = TimeSpan.Zero;
 
         public SlimeVrLifecycleManager Build()
         {
             Config.SlimeVrLifecycle.ShutdownDelayMs = 300000;
             Mgr = new SlimeVrLifecycleManager(
-                Config, () => SteamVr, () => Headset, () => TrackersIdle, Launcher, () => Now);
+                Config, () => SteamVr, () => Headset, () => TrackersIdle, Launcher, () => Now, StartupGrace);
             return Mgr;
         }
     }
@@ -63,6 +64,41 @@ public class SlimeVrLifecycleManagerTests
         await c.Mgr.TickForTestAsync();                 // stop
         Assert.Contains("SlimeVR", c.Launcher.KillCalls);
         Assert.Contains("orphan:java", c.Launcher.KillCalls); // java child reaped
+    }
+
+    [Fact]
+    public async Task Does_not_start_a_shutdown_countdown_before_the_presence_monitors_have_read()
+    {
+        // On a tray restart mid-session the SteamVR and headset monitors have not polled yet, so every
+        // presence signal reads false for a moment. That must not count as "VR is over".
+        var c = new Ctx { StartupGrace = TimeSpan.FromSeconds(15) }; c.Build();
+        c.Launcher.Running.Add("SlimeVR");
+        c.SteamVr = false; c.Headset = false; c.TrackersIdle = true;   // monitors not read yet
+        await c.Mgr.TickForTestAsync();
+        Assert.Equal(PresenceState.Idle, c.Mgr.State);
+
+        c.Now = c.Now.AddSeconds(5);
+        c.SteamVr = true; c.Headset = true;                            // first readings arrive
+        await c.Mgr.TickForTestAsync();
+        Assert.Equal(PresenceState.Idle, c.Mgr.State);
+
+        c.Now = c.Now.AddSeconds(11);                                  // grace over
+        await c.Mgr.TickForTestAsync();
+        Assert.Equal(PresenceState.Running, c.Mgr.State);
+    }
+
+    [Fact]
+    public async Task Still_stops_slimevr_after_the_startup_grace_when_vr_is_really_off()
+    {
+        var c = new Ctx { StartupGrace = TimeSpan.FromSeconds(15) }; c.Build();
+        c.Launcher.Running.Add("SlimeVR");
+        c.SteamVr = false; c.Headset = false; c.TrackersIdle = true;
+        c.Now = c.Now.AddSeconds(15);
+        await c.Mgr.TickForTestAsync();                                // -> ShuttingDown
+        Assert.Equal(PresenceState.ShuttingDown, c.Mgr.State);
+        c.Now = c.Now.AddMilliseconds(300001);
+        await c.Mgr.TickForTestAsync();
+        Assert.Contains("SlimeVR", c.Launcher.KillCalls);
     }
 
     [Fact]
