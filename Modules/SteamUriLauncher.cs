@@ -19,6 +19,21 @@ public static class SteamClient
     }
 }
 
+/// <summary>Which Steam apps a <see cref="SteamUriLauncher"/> is starting right now. Shared across launchers
+/// so two code paths starting the same app (the SteamVR-start apps and the session's overlay step) send
+/// one request between them: a Steam app takes ~30 s to appear, too long for an "already running?"
+/// check to catch the other path's launch.</summary>
+public sealed class SteamLaunchGate
+{
+    private readonly HashSet<string> _inFlight = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>The instance every production launcher uses.</summary>
+    public static SteamLaunchGate Shared { get; } = new();
+
+    public bool TryEnter(string appId) { lock (_inFlight) return _inFlight.Add(appId); }
+    public void Exit(string appId) { lock (_inFlight) _inFlight.Remove(appId); }
+}
+
 /// <summary>
 /// Sends steam://rungameid requests reliably. Steam silently drops a request that arrives while it is
 /// still starting up or logging in (2026-10-17: SteamVR auto-started Steam, and the requests for two
@@ -35,10 +50,15 @@ public sealed class SteamUriLauncher
     private readonly Func<TimeSpan, Task> _delay;
     private readonly TimeSpan _readyTimeout;
     private readonly TimeSpan _verifyAfter;
+    private readonly SteamLaunchGate _gate;
 
+    /// <param name="gate">Launches in flight, shared with other launchers. Production code passes
+    /// <see cref="SteamLaunchGate.Shared"/>; the default is a private gate, so tests stay independent.</param>
     public SteamUriLauncher(Func<bool> steamLoggedIn, Action<string> launchUri, Func<string, bool> isRunning,
-        Func<TimeSpan, Task>? delay = null, TimeSpan? readyTimeout = null, TimeSpan? verifyAfter = null)
+        Func<TimeSpan, Task>? delay = null, TimeSpan? readyTimeout = null, TimeSpan? verifyAfter = null,
+        SteamLaunchGate? gate = null)
     {
+        _gate = gate ?? new SteamLaunchGate();
         _steamLoggedIn = steamLoggedIn;
         _launchUri = launchUri;
         _isRunning = isRunning;
@@ -49,7 +69,8 @@ public sealed class SteamUriLauncher
 
     /// <summary>The production instance: real Steam login check and shell launch.</summary>
     public static SteamUriLauncher CreateDefault(Func<string, bool> isRunning) =>
-        new(SteamClient.IsLoggedIn, uri => Process.Start(new ProcessStartInfo(uri) { UseShellExecute = true }), isRunning);
+        new(SteamClient.IsLoggedIn, uri => Process.Start(new ProcessStartInfo(uri) { UseShellExecute = true }), isRunning,
+            gate: SteamLaunchGate.Shared);
 
     /// <summary>True once Steam is logged in; false if it isn't within the timeout.</summary>
     public async Task<bool> WaitUntilReadyAsync(string label)
@@ -71,8 +92,20 @@ public sealed class SteamUriLauncher
     }
 
     /// <summary>Waits for Steam, sends steam://rungameid/&lt;appId&gt;, and — when a process name is
-    /// known — verifies it appeared, retrying once. True when the app is (believed) started.</summary>
+    /// known — verifies it appeared, retrying once. True when the app is (believed) started. Sends
+    /// nothing while another launcher sharing the gate is already starting the same app.</summary>
     public async Task<bool> LaunchAsync(string appId, string? processName, string label)
+    {
+        if (!_gate.TryEnter(appId))
+        {
+            Log.Info("SteamLaunch", $"{label} is already being started — not asking Steam again.");
+            return true;
+        }
+        try { return await LaunchOnceAsync(appId, processName, label).ConfigureAwait(false); }
+        finally { _gate.Exit(appId); }
+    }
+
+    private async Task<bool> LaunchOnceAsync(string appId, string? processName, string label)
     {
         if (!await WaitUntilReadyAsync(label).ConfigureAwait(false)) return false;
 

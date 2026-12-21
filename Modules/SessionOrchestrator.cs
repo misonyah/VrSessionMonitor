@@ -112,7 +112,8 @@ public sealed class SessionOrchestrator
         // An injected launchUri means a test driving the flow: treat Steam as ready rather than
         // reading this machine's real Steam login state.
         _steamUri = steamUri ?? new SteamUriLauncher(
-            launchUri is null ? SteamClient.IsLoggedIn : () => true, _launchUri, _launcher.IsRunning);
+            launchUri is null ? SteamClient.IsLoggedIn : () => true, _launchUri, _launcher.IsRunning,
+            gate: launchUri is null ? SteamLaunchGate.Shared : null);
         _phases = phases?.ToList() ?? new List<ISessionPhase>();
         _kindSupported = kindSupported ?? (k => ModuleCatalog.SupportsSessionKind(ModuleCatalog.All, k));
         _openXr = openXr;

@@ -29,6 +29,46 @@ public class SteamUriLauncherTests
             verifyAfter: TimeSpan.FromSeconds(30));
     }
 
+    /// <summary>Regression from 2026-12-20: the SteamVR-start launcher and the orchestrator both asked
+    /// Steam for OVR Toolkit 26 s apart. The app takes ~30 s to appear, so the second "already
+    /// running?" check missed it, and the second copy died on "Another instance is already running" -
+    /// leaving an error dialog that made every later session think OVR Toolkit was up.</summary>
+    [Fact]
+    public async Task A_second_launcher_does_not_ask_steam_again_while_the_first_launch_is_in_flight()
+    {
+        var gate = new SteamLaunchGate();
+        var sent = new List<string>();
+        var verifying = new TaskCompletionSource();
+        var release = new TaskCompletionSource();
+        SteamUriLauncher Make(Func<TimeSpan, Task> delay) => new(
+            steamLoggedIn: () => true, launchUri: sent.Add, isRunning: _ => true,
+            delay: delay, verifyAfter: TimeSpan.FromSeconds(30), gate: gate);
+
+        var first = Make(_ => { verifying.TrySetResult(); return release.Task; })
+            .LaunchAsync("1068820", "OVR Toolkit", "OVR Toolkit");
+        await verifying.Task;   // the first request is sent and waiting to verify
+
+        var second = await Make(_ => Task.CompletedTask).LaunchAsync("1068820", "OVR Toolkit", "OVR Toolkit");
+        release.SetResult();
+        await first;
+
+        Assert.True(second);
+        Assert.Equal(new[] { "steam://rungameid/1068820" }, sent);
+    }
+
+    [Fact]
+    public async Task A_finished_launch_does_not_block_the_next_one()
+    {
+        var gate = new SteamLaunchGate();
+        var sent = new List<string>();
+        SteamUriLauncher Make() => new(() => true, sent.Add, _ => true, _ => Task.CompletedTask, gate: gate);
+
+        await Make().LaunchAsync("1068820", "OVR Toolkit", "OVR Toolkit");
+        await Make().LaunchAsync("1068820", "OVR Toolkit", "OVR Toolkit");
+
+        Assert.Equal(2, sent.Count);
+    }
+
     [Fact]
     public async Task Waits_for_steam_login_before_sending()
     {
