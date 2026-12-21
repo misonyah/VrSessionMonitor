@@ -27,6 +27,10 @@ public interface IProcessLauncher
     /// Consolidates the identical GetProcessesByName(...).Kill loop the managers each hand-rolled.</summary>
     void Kill(string processName);
 
+    /// <summary>Closes instances of this app that are stuck on a fatal-error dialog (see
+    /// <see cref="StuckInstance"/>), so they stop counting as running. Returns how many it closed.</summary>
+    int CloseStuckInstances(string processName);
+
     void KillOrphanedChildIfLauncherGone(string launcherProcessName, string launcherExePath, string orphanChildProcessName);
 
     /// <summary>Which PIDs were started by VrSessionMonitor — used to tell a managed start from a

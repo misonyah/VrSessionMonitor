@@ -20,7 +20,20 @@ public sealed class FakeProcessLauncher : IProcessLauncher
     /// (i.e. "not running"), which is what the start-time comparison paths treat as a no-op.</summary>
     public readonly Dictionary<string, DateTime?> StartTimes = new();
 
+    /// <summary>Names whose running instance is stuck on a fatal-error dialog; CloseStuckInstances
+    /// closes them (and records the name in ClosedStuck).</summary>
+    public readonly HashSet<string> Stuck = new();
+    public readonly List<string> ClosedStuck = new();
+
     public LaunchProvenance Provenance { get; } = new();
+
+    public int CloseStuckInstances(string processName)
+    {
+        if (!Stuck.Remove(processName)) return 0;
+        Running.Remove(processName);
+        ClosedStuck.Add(processName);
+        return 1;
+    }
 
     public Task<ProcessLauncher.LaunchResult> EnsureRunningAsync(
         string processName, string exePath, string? args,

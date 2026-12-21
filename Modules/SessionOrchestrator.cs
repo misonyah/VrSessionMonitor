@@ -687,6 +687,7 @@ public sealed class SessionOrchestrator
             return Task.CompletedTask;
         }
 
+        _launcher.CloseStuckInstances(processName!);   // a dead instance on its error dialog is not "running"
         if (_launcher.IsRunning(processName!))
         {
             Log.Debug("Orchestrator", $"{label} already running, skipping launch.");

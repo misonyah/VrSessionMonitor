@@ -99,6 +99,7 @@ public sealed class ProcessLauncher : IProcessLauncher
 
         try
         {
+            CloseStuckInstances(processName);
             if (IsRunning(processName))
             {
                 Log.Debug("ProcessLauncher", $"'{processName}' already running, skipping launch.");
@@ -328,6 +329,21 @@ public sealed class ProcessLauncher : IProcessLauncher
     }
 
     // --- IProcessLauncher instance members (forward to the statics that UI code still calls) ---
+
+    int IProcessLauncher.CloseStuckInstances(string processName) => CloseStuckInstances(processName);
+
+    /// <summary>Closes this-session instances of the app stuck on a fatal-error dialog (see StuckInstance).</summary>
+    public static int CloseStuckInstances(string processName)
+    {
+        var procs = Process.GetProcessesByName(processName);
+        try { return StuckInstance.CloseStuck(processName, procs.Where(InCurrentSession).Select(p => p.Id).ToList()); }
+        catch (Exception ex)
+        {
+            Log.Debug("ProcessLauncher", $"Checking '{processName}' for stuck instances failed: {ex.Message}");
+            return 0;
+        }
+        finally { foreach (var p in procs) p.Dispose(); }
+    }
 
     bool IProcessLauncher.IsRunning(string processName) => IsRunning(processName);
 

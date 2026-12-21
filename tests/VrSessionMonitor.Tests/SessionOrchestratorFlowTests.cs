@@ -186,6 +186,19 @@ public class SessionOrchestratorFlowTests
     }
 
     [Fact]
+    public async Task Overlay_launch_replaces_an_instance_stuck_on_a_fatal_error_dialog()
+    {
+        var c = new Ctx();
+        c.Config.SessionFlow.VrOverlay = VrOverlayChoice.OvrToolkit;
+        c.Launcher.Running.Add("OVR Toolkit");
+        c.Launcher.Stuck.Add("OVR Toolkit");
+        var orch = c.Build();
+        await orch.RunSessionStartAsync();
+        Assert.Contains("OVR Toolkit", c.Launcher.ClosedStuck);
+        Assert.Contains(c.UriLaunches, u => u.Contains(c.Config.Paths.OvrToolkitSteamAppId));
+    }
+
+    [Fact]
     public async Task Overlay_none_launches_no_overlay()
     {
         var c = new Ctx();

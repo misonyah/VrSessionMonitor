@@ -13,6 +13,9 @@ public static class SteamVrStartLauncher
         // Steam apps run side by side: each waits for Steam and then ~30 s to verify, and doing them
         // one after another would hold every later app up by that much.
         var steamLaunches = new List<Task>();
+        // A dead instance on its error dialog is not "running": close it so the app is started again.
+        foreach (var app in config.ManagedApps.Where(a => a.Enabled && a.StartWithSteamVr && !string.IsNullOrWhiteSpace(a.ProcessName)))
+            launcher.CloseStuckInstances(app.ProcessName);
         foreach (var app in SteamVrStartApps.Select(config.ManagedApps.ToArray(), launcher.IsRunning))
         {
             try
