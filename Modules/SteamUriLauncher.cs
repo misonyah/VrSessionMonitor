@@ -50,13 +50,19 @@ public sealed class SteamUriLauncher
     private readonly Func<TimeSpan, Task> _delay;
     private readonly TimeSpan _readyTimeout;
     private readonly TimeSpan _verifyAfter;
+    private readonly TimeSpan _verifyTimeout;
     private readonly SteamLaunchGate _gate;
 
     /// <param name="gate">Launches in flight, shared with other launchers. Production code passes
     /// <see cref="SteamLaunchGate.Shared"/>; the default is a private gate, so tests stay independent.</param>
+    /// <param name="verifyAfter">When to first look for the app after a request.</param>
+    /// <param name="verifyTimeout">How long after a request to keep looking (every second) before asking
+    /// Steam again. Generous on purpose: Steam starts OVR Toolkit through its settings app, and the
+    /// overlay appeared 39 s after the request (2026-12-21); asking again while the first start is still
+    /// under way starts a second copy, which dies on "Another instance is already running".</param>
     public SteamUriLauncher(Func<bool> steamLoggedIn, Action<string> launchUri, Func<string, bool> isRunning,
         Func<TimeSpan, Task>? delay = null, TimeSpan? readyTimeout = null, TimeSpan? verifyAfter = null,
-        SteamLaunchGate? gate = null)
+        SteamLaunchGate? gate = null, TimeSpan? verifyTimeout = null)
     {
         _gate = gate ?? new SteamLaunchGate();
         _steamLoggedIn = steamLoggedIn;
@@ -65,6 +71,7 @@ public sealed class SteamUriLauncher
         _delay = delay ?? Task.Delay;
         _readyTimeout = readyTimeout ?? TimeSpan.FromSeconds(90);
         _verifyAfter = verifyAfter ?? TimeSpan.FromSeconds(30);
+        _verifyTimeout = verifyTimeout ?? TimeSpan.FromSeconds(90);
     }
 
     /// <summary>The production instance: real Steam login check and shell launch.</summary>
@@ -120,14 +127,28 @@ public sealed class SteamUriLauncher
 
             if (string.IsNullOrWhiteSpace(processName)) return true;   // nothing to verify against
 
-            await _delay(_verifyAfter).ConfigureAwait(false);
-            if (_isRunning(processName)) return true;
+            if (await AppearsAsync(processName).ConfigureAwait(false)) return true;
 
             if (attempt == 1)
-                Log.Warn("SteamLaunch", $"{label} didn't start within {_verifyAfter.TotalSeconds:0}s of the Steam request — asking Steam once more.");
+                Log.Warn("SteamLaunch", $"{label} didn't start within {_verifyTimeout.TotalSeconds:0}s of the Steam request — asking Steam once more.");
         }
 
         Log.Warn("SteamLaunch", $"{label} still isn't running after two Steam launch requests — giving up.");
         return false;
+    }
+
+    /// <summary>Waits <c>verifyAfter</c>, then checks every second until the app runs or
+    /// <c>verifyTimeout</c> has passed since the request.</summary>
+    private async Task<bool> AppearsAsync(string processName)
+    {
+        await _delay(_verifyAfter).ConfigureAwait(false);
+        var waited = _verifyAfter;
+        while (!_isRunning(processName))
+        {
+            if (waited >= _verifyTimeout) return false;
+            await _delay(PollInterval).ConfigureAwait(false);
+            waited += PollInterval;
+        }
+        return true;
     }
 }

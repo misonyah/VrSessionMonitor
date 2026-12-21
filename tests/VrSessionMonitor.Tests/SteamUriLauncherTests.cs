@@ -107,6 +107,26 @@ public class SteamUriLauncherTests
         Assert.True(total <= TimeSpan.FromSeconds(91));
     }
 
+    /// <summary>Regression from 2026-12-21: Steam starts OVR Toolkit through its settings app, and the
+    /// overlay itself appeared 39 s after the request. One check at 30 s missed it, the retry started
+    /// a second copy, and that one died on "Another instance is already running".</summary>
+    [Fact]
+    public async Task An_app_that_takes_longer_than_one_check_to_appear_is_asked_for_only_once()
+    {
+        var sent = new List<string>();
+        var elapsed = TimeSpan.Zero;
+        var launcher = new SteamUriLauncher(
+            steamLoggedIn: () => true, launchUri: sent.Add,
+            isRunning: _ => elapsed >= TimeSpan.FromSeconds(39),
+            delay: d => { elapsed += d; return Task.CompletedTask; },
+            verifyAfter: TimeSpan.FromSeconds(30));
+
+        Assert.True(await launcher.LaunchAsync("1068820", "OVR Toolkit", "OVR Toolkit"));
+
+        Assert.Single(sent);
+        Assert.True(elapsed < TimeSpan.FromSeconds(41));   // returned as soon as it appeared
+    }
+
     [Fact]
     public async Task No_process_name_means_send_without_verifying()
     {
