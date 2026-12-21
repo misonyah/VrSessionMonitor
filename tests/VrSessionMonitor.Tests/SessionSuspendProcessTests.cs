@@ -45,7 +45,7 @@ public class SessionSuspendProcessTests
 
     private const long Mb = 1024L * 1024;
 
-    private static (SessionSuspendService svc, FakeSuspender fake) Build()
+    private static (SessionSuspendService svc, FakeSuspender fake) Build(Action<MonitorConfig>? extra = null)
     {
         var config = new MonitorConfig();
         config.ManagedApps.Clear();
@@ -55,6 +55,7 @@ public class SessionSuspendProcessTests
         config.MemoryPressure.FreeMemoryThresholdGb = 8.0;
         config.MemoryPressure.ConsecutiveChecksRequired = 1;
         config.MemoryPressure.HardFaultsPerSecondThreshold = 0;
+        extra?.Invoke(config);
 
         var fake = new FakeSuspender();
         fake.ByName["Unity"] = new List<int> { 100, 101 };
@@ -159,6 +160,30 @@ public class SessionSuspendProcessTests
         Assert.Equal(FreezeState.Running, rows.Single(r => r.ProcessId == 100).State);
         Assert.Equal(FreezeState.KeptRunning, rows.Single(r => r.ProcessId == 101).State);
         Assert.Equal("Unity", rows.Single(r => r.ProcessId == 101).AppName);
+    }
+
+    [Fact]
+    public void A_process_matched_by_two_apps_is_listed_once_under_the_first()
+    {
+        // A second entry for the same executable, as when a user adds "Unity" next to the built-in "Unity Editor".
+        var (svc, _) = Build(c => c.ManagedApps.Add(new ManagedApp { Id = "unity2", DisplayName = "Unity Editor", ProcessName = "Unity", SuspendDuringSession = true }));
+
+        var rows = svc.GetProcessRows();
+
+        Assert.Equal(new[] { 200, 100, 101 }, rows.Select(r => r.ProcessId));
+        Assert.All(rows.Where(r => r.ProcessId is 100 or 101), r => Assert.Equal("Unity", r.AppName));
+    }
+
+    [Fact]
+    public void A_process_matched_by_two_apps_is_listed_under_the_app_that_froze_it()
+    {
+        var (svc, _) = Build(c => c.ManagedApps.Add(new ManagedApp { Id = "unity2", DisplayName = "Unity Editor", ProcessName = "Unity", SuspendDuringSession = true }));
+        svc.SuspendConfiguredApps("Unity Editor");
+
+        var rows = svc.GetProcessRows();
+
+        Assert.Equal(2, rows.Count(r => r.ProcessId is 100 or 101));
+        Assert.All(rows.Where(r => r.ProcessId is 100 or 101), r => Assert.Equal("Unity Editor", r.AppName));
     }
 
     [Fact]

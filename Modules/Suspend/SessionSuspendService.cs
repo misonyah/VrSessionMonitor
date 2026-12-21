@@ -451,11 +451,16 @@ public sealed class SessionSuspendService : IDisposable
     {
         var windowed = _suspender.GetWindowOwningProcessIds();
         var rows = new List<FreezeProcessRow>();
-        foreach (var app in _config.ManagedApps.Where(a => a.SuspendDuringSession && !string.IsNullOrWhiteSpace(a.ProcessName)))
+        var listed = new HashSet<int>();
+        var apps = _config.ManagedApps.Where(a => a.SuspendDuringSession && !string.IsNullOrWhiteSpace(a.ProcessName)).ToList();
+        foreach (var app in apps)
         {
             foreach (var pid in _suspender.GetProcessIds(app.ProcessName))
             {
                 if (windowed is not null && !windowed.Contains(pid)) continue; // a window-less helper
+                // Two entries can name the same executable (a user's own "Unity" beside the built-in
+                // "Unity Editor"). List each process once: under the app that froze it, else the first.
+                if (!OwnsRow(app, pid, apps) || !listed.Add(pid)) continue;
                 FreezeState state;
                 long? held;
                 lock (_lock)
@@ -475,6 +480,17 @@ public sealed class SessionSuspendService : IDisposable
             .OrderByDescending(g => g.Sum(r => r.MemoryBytes))
             .SelectMany(g => g.OrderByDescending(r => r.MemoryBytes).ThenBy(r => r.ProcessId))
             .ToList();
+    }
+
+    private bool OwnsRow(ManagedApp app, int pid, IReadOnlyList<ManagedApp> apps)
+    {
+        lock (_lock)
+        {
+            if (_suspended.TryGetValue(pid, out var frozenBy)
+                && apps.Any(a => string.Equals(a.DisplayName, frozenBy, StringComparison.OrdinalIgnoreCase)))
+                return string.Equals(app.DisplayName, frozenBy, StringComparison.OrdinalIgnoreCase);
+        }
+        return true; // not frozen by a listed app: the first app to reach it wins (see `listed`)
     }
 
     public void ResumeAll()
