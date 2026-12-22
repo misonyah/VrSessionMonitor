@@ -53,6 +53,8 @@ public static class FramePlayspaceMover
             Log("the other playspace mover exited; taking over.");
         }
 
+        StartCameraWatch();
+
         while (true)
         {
             GC.KeepAlive(writer);   // a collected mutex would silently release the lock
@@ -61,6 +63,49 @@ public static class FramePlayspaceMover
             catch (Exception ex) { Log($"loop ended: {ex.Message}"); }
             finally { try { OpenVR.Shutdown(); } catch { /* best effort */ } }
             Thread.Sleep(3000);   // SteamVR likely stopped/restarting; reconnect
+        }
+    }
+
+    // True while VRChat's camera is open in Flying mode (see UserCameraGate). Written by the watch
+    // thread, read by the input loop each tick.
+    private static volatile bool s_cameraFlying;
+    private static readonly VRActiveActionSet_t[] NoActionSets = Array.Empty<VRActiveActionSet_t>();
+
+    /// <summary>Polls VRChat's OSCQuery for the camera state twice a second on a background thread:
+    /// an HTTP round trip — and the port sweep after VRChat restarts — must never stall the input tick.
+    /// Any failure reads as "not flying", so the mover keeps working without VRChat.</summary>
+    private static void StartCameraWatch() =>
+        new Thread(CameraWatchLoop) { IsBackground = true, Name = "mover-camera-watch" }.Start();
+
+    private static void CameraWatchLoop()
+    {
+        int? port = null;
+        var nextDiscovery = 0L;
+        using var http = new HttpClient { Timeout = TimeSpan.FromMilliseconds(400) };
+        while (true)
+        {
+            Thread.Sleep(500);
+            try
+            {
+                if (port is null)
+                {
+                    s_cameraFlying = false;
+                    if (Environment.TickCount64 < nextDiscovery) continue;
+                    nextDiscovery = Environment.TickCount64 + 5000;
+                    port = FindVrChatOscQueryPort();
+                    if (port is null) continue;
+                }
+                var mode = OscQueryNode.ParseInt(
+                    http.GetStringAsync($"http://127.0.0.1:{port}{UserCameraGate.ModePath}").GetAwaiter().GetResult());
+                var flying = OscQueryNode.ParseBool(
+                    http.GetStringAsync($"http://127.0.0.1:{port}{UserCameraGate.FlyingPath}").GetAwaiter().GetResult());
+                s_cameraFlying = UserCameraGate.BlocksMover(mode, flying);
+            }
+            catch
+            {
+                port = null;   // VRChat closed or restarted on a new port: rediscover
+                s_cameraFlying = false;
+            }
         }
     }
 
@@ -341,18 +386,29 @@ public static class FramePlayspaceMover
         var chaperone = OpenVR.Chaperone;
         var autoHeal = new FloorAutoHealPolicy();
         var nextCalibrationCheck = 0.0;
+        var cameraPaused = false;
 
         while (true)
         {
             Thread.Sleep(intervalMs);
+            // VRChat's camera Flying mode steers with the bumpers and sticks: while it is on, activate no
+            // action set (so VRChat gets every input) and ignore grabs. Lock mode and its anchor are kept.
+            var paused = s_cameraFlying;
+            if (paused != cameraPaused)
+            {
+                cameraPaused = paused;
+                Log(paused ? "VRChat camera is flying: mover input paused" : "VRChat camera stopped flying: mover input resumed");
+                Notify(paused ? "Frame mover: paused for camera" : "Frame mover: resumed");
+                if (paused) swx = swy = stx = sty = 0;   // no leftover stick glide on resume
+            }
             // Capture the stick set only while locked, so VRChat keeps the thumbstick for walking otherwise.
-            if (actions) inp.UpdateActionState(lockMode ? moveAndWalkSets : moveOnlySets, activeSetSize);
+            if (actions) inp.UpdateActionState(paused ? NoActionSets : lockMode ? moveAndWalkSets : moveOnlySets, activeSetSize);
             RefreshPoses();   // one native pose read per tick; HandRaw/HeadRaw just index the buffer
 
             var l = HandRaw(ETrackedControllerRole.LeftHand, out var lx, out var ly, out var lz);
             var r = HandRaw(ETrackedControllerRole.RightHand, out var rx, out var ry, out var rz);
-            var leftHeld = HandHeld(ETrackedControllerRole.LeftHand, leftSrc);
-            var rightHeld = HandHeld(ETrackedControllerRole.RightHand, rightSrc);
+            var leftHeld = !paused && HandHeld(ETrackedControllerRole.LeftHand, leftSrc);
+            var rightHeld = !paused && HandHeld(ETrackedControllerRole.RightHand, rightSrc);
             var both = leftHeld && rightHeld;
             var mid = new Vec3((lx + rx) / 2, (ly + ry) / 2, (lz + rz) / 2);
             var heading = MathF.Atan2(rz - lz, rx - lx);   // yaw of the left→right hand line in the XZ plane
@@ -416,7 +472,7 @@ public static class FramePlayspaceMover
 
             // Stick locomotion, only while anchored (otherwise the sticks belong to VRChat).
             var flyingThisTick = false;   // set when the sticks actually translate the playspace this tick
-            if (lockMode && dt > 0)
+            if (lockMode && dt > 0 && !paused)
             {
                 Stick(walkAction, out var wx, out var wy);
                 Stick(turnAction, out var tx, out var ty);
@@ -501,18 +557,7 @@ public static class FramePlayspaceMover
             if (FindVrChatOscQueryPort() is not int port) return null;
             using var http = new HttpClient { Timeout = TimeSpan.FromMilliseconds(600) };
             var json = http.GetStringAsync($"http://127.0.0.1:{port}/avatar/parameters/{param}").GetAwaiter().GetResult();
-            using var doc = System.Text.Json.JsonDocument.Parse(json);
-            if (!doc.RootElement.TryGetProperty("VALUE", out var arr)
-                || arr.ValueKind != System.Text.Json.JsonValueKind.Array || arr.GetArrayLength() == 0)
-                return null;
-            var v = arr[0];
-            return v.ValueKind switch
-            {
-                System.Text.Json.JsonValueKind.True => true,
-                System.Text.Json.JsonValueKind.False => false,
-                System.Text.Json.JsonValueKind.Number => v.GetDouble() != 0,
-                _ => (bool?)null,
-            };
+            return OscQueryNode.ParseBool(json);
         }
         catch (Exception ex) { Log($"lock-mode fetch failed: {ex.Message}"); return null; }
     }
